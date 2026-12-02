@@ -175,8 +175,11 @@ internal static class ToolResolver
 
             ApplyToolParams(b, def, kind, log);
 
-            b.GetType().GetMethod("Commit", Type.EmptyTypes)?.Invoke(b, null);
+            // ★ Commit() 返回值可能是一个新对象，必须接住 —— 用旧 handle 会在关闭部件时崩溃
+            object? committed = b.GetType().GetMethod("Commit", Type.EmptyTypes)?.Invoke(b, null);
             b.GetType().GetMethod("Destroy", Type.EmptyTypes)?.Invoke(b, null);
+
+            if (committed is NCGroup g) tool = (Tool)g;
         }
         catch (Exception ex)
         {

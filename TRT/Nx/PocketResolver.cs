@@ -53,8 +53,7 @@ internal static class PocketResolver
         if (pocket != null)
         {
             log($"  复用刀槽「{pocketName}」");
-            ApplySettings(setup, pocket, pocketNo, capacity, log);   // 复用也要把编号/容量改对
-            return pocket;
+            return ApplySettings(setup, pocket, pocketNo, capacity, log) ?? pocket;
         }
 
         // ---- 2. 找不到机床组就没法建 ----
@@ -85,27 +84,28 @@ internal static class PocketResolver
         }
 
         // ---- 4. 设置属性 ----
-        ApplySettings(setup, pocket, pocketNo, capacity, log);
-
-        return pocket;
+        return ApplySettings(setup, pocket, pocketNo, capacity, log) ?? pocket;
     }
 
     /// <summary>
     /// 设置刀槽属性：刀槽编号 + 刀槽ID字符串 + 容量。
     ///
-    /// ★ 注意：CreateToolWithUserName 只给了「名称」和「用户名」，
-    ///   刀槽编号(PocketId) 是独立字段，必须在 builder 里单独设，
-    ///   否则编号不会跟着名字走（踩过：建的「刀槽6」编号一直是默认值）。
+    /// ★ 两个坑：
+    ///   1. CreateToolWithUserName 只给了「名称」和「用户名」，
+    ///      刀槽编号(PocketId) 是独立字段，必须单独设。
+    ///   2. **Commit() 会返回一个可能被替换的新对象**，必须用返回值！
+    ///      用旧 handle 继续操作（比如当建刀的父组）会留下坏对象，
+    ///      关闭部件时 NX 直接崩溃（内部错误：内存访问违例）。
     /// </summary>
-    private static void ApplySettings(CAMSetup setup, NCGroup pocket,
-                                      int pocketNo, int capacity, Action<string> log)
+    private static NCGroup? ApplySettings(CAMSetup setup, NCGroup pocket,
+                                          int pocketNo, int capacity, Action<string> log)
     {
         try
         {
             MachinePocketGroupBuilder? b =
                 setup.CAMGroupCollection.CreateMachinePocketGroupBuilder(pocket);
 
-            if (b == null) return;
+            if (b == null) return null;
 
             // 刀槽编号
             try { b.PocketIdBuilder.Value = pocketNo; } catch { }
@@ -116,14 +116,18 @@ internal static class PocketResolver
             // 容量
             b.NumberOfTools = capacity;
 
-            b.Commit();
+            NXObject? committed = b.Commit();
             b.Destroy();
 
             log($"    刀槽编号 = {pocketNo}，容量 = {capacity}");
+
+            // ★ 用 Commit 返回的对象，不要用旧的 handle
+            return committed as NCGroup;
         }
         catch (Exception ex)
         {
             log("  [警告] 设置刀槽属性失败: " + ex.Message);
+            return null;
         }
     }
 
