@@ -1,0 +1,5 @@
+﻿会话已建立
+CAM 会话初始化失败: Unable to load DLL 'libufun_cam.dll' or one of its dependencies: 动态链接库(DLL)初始化例程失败。 (0x8007045A)
+!!! 异常: System.NullReferenceException: Object reference not set to an instance of an object.
+   at BatchGen.Run(String partPath, StringBuilder sb)
+   at BatchGen.Main(String[] args)

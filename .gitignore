@@ -1,0 +1,43 @@
+# ───────────── 构建产物 ─────────────
+bin/
+obj/
+*.user
+*.suo
+*.pdb
+*.cache
+
+# ───────────── 二进制 / 部署产物 ─────────────
+*.dll
+*.exe
+!TRT/Icon/*.ico
+
+# ───────────── 测试与输出 ─────────────
+Test/
+TrtPath/
+_snapshots/
+*.prt
+*.cls
+*.clsf
+*.log
+
+# ───────────── 参考料（体积大，不进仓库）─────────────
+TRT/Document/
+TRT/NewMode1/
+TRT/Picture/
+
+# ───────────── NX 崩溃日志 ─────────────
+TRT/Logs/
+
+# ───────────── IDE / 工具 ─────────────
+.idea/
+.claude/
+.vs/
+.vscode/
+qodana.yaml
+TRT1.sln.DotSettings.user
+
+# ───────────── 截图 ─────────────
+*.png
+*.jpg
+*.jpeg
+!TRT/Icon/*.png

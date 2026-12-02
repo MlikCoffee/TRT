@@ -1,0 +1,7 @@
+﻿23:56:26.606  === 客户端启动 ===
+23:56:26.618  目标: http://localhost:4567/NXOpenSession
+23:56:26.618  步骤1: 解析 NXOpen.Session 类型
+23:56:26.715  步骤1 OK: NXOpen.Session, NXOpen, Version=2606.0.0.0, Culture=neutral, PublicKeyToken=null
+23:56:26.716  步骤2: Activator.GetObject
+23:56:26.731  步骤2 OK: 代理类型 = NXOpen.Session
+23:56:26.731  步骤3: 反射调用 Parts 属性

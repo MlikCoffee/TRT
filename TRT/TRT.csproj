@@ -1,0 +1,74 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <!--
+        目标框架必须是 .NET Framework 4.8：
+        外部挂载依赖 System.Runtime.Remoting，该 API 在 .NET Core / 5+ 中已被移除。
+        客户端必须与 NX 里的 TrtNxServer.dll 使用同一套 managed NXOpen。
+    -->
+    <PropertyGroup>
+        <OutputType>WinExe</OutputType>
+        <TargetFramework>net48</TargetFramework>
+        <UseWindowsForms>true</UseWindowsForms>
+        <LangVersion>latest</LangVersion>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <Nullable>enable</Nullable>
+        <PlatformTarget>x64</PlatformTarget>
+        <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
+        <AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
+        <GenerateBindingRedirectsOutputType>true</GenerateBindingRedirectsOutputType>
+
+        <!-- DPI 感知：app.manifest 里声明 PerMonitorV2，App.config 里让 WinForms 按 DPI 缩放 -->
+        <ApplicationManifest>app.manifest</ApplicationManifest>
+
+        <!-- 程序图标（B 版：裁掉四周留白，小尺寸也清晰） -->
+        <ApplicationIcon>Icon\TRT_Icon_tight.ico</ApplicationIcon>
+    </PropertyGroup>
+
+    <!-- NX 安装目录：换机器时改这里，或设环境变量 NX_ROOT -->
+    <PropertyGroup>
+        <NXRoot Condition="'$(NXRoot)' == '' and '$(NX_ROOT)' != ''">$(NX_ROOT)</NXRoot>
+        <NXRoot Condition="'$(NXRoot)' == ''">D:\Program Files\Siemens\Designcenter2606</NXRoot>
+        <NXManagedCore>$(NXRoot)\NXBIN\managed</NXManagedCore>
+    </PropertyGroup>
+
+    <!-- NX 内部 journal（Block UI Styler 生成），不参与 exe 编译 -->
+    <ItemGroup>
+        <Compile Remove="Piece\**" />
+        <None Include="Piece\**" />
+    </ItemGroup>
+
+    <!-- 参考资料目录（NX 示例源码），不参与编译，否则其中的 .resx 会导致构建失败 -->
+    <ItemGroup>
+        <Compile Remove="Document\**" />
+        <EmbeddedResource Remove="Document\**" />
+        <Page Remove="Document\**" />
+        <None Include="Document\**" />
+    </ItemGroup>
+
+    <!-- NXOpen .NET Framework 程序集（managed，不是 managed_core） -->
+    <ItemGroup>
+        <Reference Include="NXOpen">
+            <HintPath>$(NXManagedCore)\NXOpen.dll</HintPath>
+            <Private>true</Private>
+        </Reference>
+        <Reference Include="NXOpen.UF">
+            <HintPath>$(NXManagedCore)\NXOpen.UF.dll</HintPath>
+            <Private>true</Private>
+        </Reference>
+        <Reference Include="NXOpen.Utilities">
+            <HintPath>$(NXManagedCore)\NXOpen.Utilities.dll</HintPath>
+            <Private>true</Private>
+        </Reference>
+        <Reference Include="NXOpenUI">
+            <HintPath>$(NXManagedCore)\NXOpenUI.dll</HintPath>
+            <Private>true</Private>
+        </Reference>
+    </ItemGroup>
+
+    <ItemGroup>
+      <Folder Include="Icon\" />
+      <Folder Include="NewMode1\" />
+      <Folder Include="Picture\" />
+    </ItemGroup>
+
+</Project>

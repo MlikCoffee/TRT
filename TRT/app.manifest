@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1">
+
+  <assemblyIdentity version="1.0.0.0" name="TRT.app" />
+
+  <!-- 以当前用户权限运行，不要 UAC 提权 -->
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v2">
+    <security>
+      <requestedPrivileges xmlns="urn:schemas-microsoft-com:asm.v3">
+        <requestedExecutionLevel level="asInvoker" uiAccess="false" />
+      </requestedPrivileges>
+    </security>
+  </trustInfo>
+
+  <!-- 声明支持 Windows 10 / 11，否则 windowsSettings 里的 DPI 选项会被忽略 -->
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}" />
+    </application>
+  </compatibility>
+
+  <!--
+    DPI 感知声明（.NET Framework WinForms 的正确选择）
+
+    ★ 这里用 System 级感知，不要用 PerMonitorV2：
+      .NET Framework 4.8 的 WinForms 对 PerMonitorV2 支持不完整——声明 PMv2 后
+      控件不会自动按 DPI 缩放，但字体仍按 DPI 放大，结果是文字溢出按钮
+      （实测：按钮显示"清空日"而不是"清空日志"）。
+      System 级感知可以：文字矢量渲染不发虚 + 窗体加载时正确自动缩放。
+
+    不写这一项时进程是「DPI 未感知」，Windows 会把整窗位图拉伸到 150%，文字发虚。
+  -->
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true</dpiAware>
+    </windowsSettings>
+  </application>
+
+</assembly>

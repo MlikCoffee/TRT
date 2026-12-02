@@ -1,0 +1,16 @@
+﻿
+Microsoft Visual Studio Solution File, Format Version 12.00
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "TRT", "TRT\TRT.csproj", "{3CAACDC2-FBFF-4D9E-99CE-4DE1E225EE4C}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{3CAACDC2-FBFF-4D9E-99CE-4DE1E225EE4C}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{3CAACDC2-FBFF-4D9E-99CE-4DE1E225EE4C}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{3CAACDC2-FBFF-4D9E-99CE-4DE1E225EE4C}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{3CAACDC2-FBFF-4D9E-99CE-4DE1E225EE4C}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+EndGlobal
