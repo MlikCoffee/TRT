@@ -21,7 +21,9 @@ internal static class OpCreate
                               Action<string> log,
                               bool stopAfterGeometry = false,
                               bool skipGenerate = false,
-                              List<Tag[]>? faceSets = null)
+                              List<Tag[]>? faceSets = null,
+                              Tag blankTag = default,
+                              Tag checkTag = default)
     {
         CAMSetup? setup = part.CAMSetup;
         if (setup == null)
@@ -84,7 +86,7 @@ internal static class OpCreate
             try
             {
                 TaggedObject? body = session.GetObjectManager().GetTaggedObject(bodyTag);
-                if (body != null) AssignBodyToGeometry(setup, geom, body, log);
+                if (body != null) AssignBodyToGeometry(setup, geom, body, blankTag, checkTag, log);
                 else log("  [警告] 找不到选中的实体（tag=" + Convert.ToInt32(bodyTag) + "）");
             }
             catch (Exception ex)
@@ -231,7 +233,7 @@ internal static class OpCreate
     ///
     /// </summary>
     private static void AssignBodyToGeometry(CAMSetup setup, NCGroup geomGroup, TaggedObject body,
-                                             Action<string> log)
+                                             Tag blankTag, Tag checkTag, Action<string> log)
     {
         DisplayableObject? target = ResolveDisplayable(body, log);
         if (target == null) return;
@@ -288,7 +290,11 @@ internal static class OpCreate
         }
 
         // 毛坯：型腔铣没有毛坯就没有材料可切，刀轨长度为 0
-        AssignBlank(builder, log);
+        AssignBlank(setup, builder, blankTag, log);
+
+        // 检查体（避让几何）
+        if (Convert.ToInt32(checkTag) != 0)
+            AssignCheck(setup, builder, checkTag, log);
 
         try { builder.GetType().GetMethod("Commit", Type.EmptyTypes)?.Invoke(builder, null); }
         catch (Exception ex) { log("  [警告] 几何 builder 提交失败: " + ex.Message); }
@@ -301,7 +307,7 @@ internal static class OpCreate
     /// 自动毛坯：用「自动块」方式按部件外形生成毛坯，四周各放 margin mm。
     /// 型腔铣没有毛坯就没有材料可切 → 刀轨长度为 0。
     /// </summary>
-    private static void AssignBlank(object builder, Action<string> log)
+    private static void AssignBlank(CAMSetup setup, object builder, Tag blankTag, Action<string> log)
     {
         const double margin = 5.0;
 
@@ -315,6 +321,22 @@ internal static class OpCreate
             }
 
             blank.BlankToggleValue = true;
+
+            // ---- 手动指定毛坯几体 ----
+            if (Convert.ToInt32(blankTag) != 0)
+            {
+                TaggedObject? obj = null;
+                try { obj = NXOpen.Session.GetSession().GetObjectManager().GetTaggedObject(blankTag); }
+                catch { }
+
+                DisplayableObject? target = obj == null ? null : ResolveDisplayable(obj, log);
+                if (target != null && SetBlankFromGeometry(setup, blank, target, log))
+                    return;
+
+                log("  [提示] 手动毛坯设置失败，回退到自动块");
+            }
+
+            // ---- 自动块（默认）----
             blank.BlankDefinitionType = GeometryGroup.BlankDefinitionTypes.AutoBlock;
 
             blank.AutoBlockOffsetPositiveX = margin;
@@ -329,6 +351,84 @@ internal static class OpCreate
         catch (Exception ex)
         {
             log("  [警告] 设置毛坯失败: " + ex.Message);
+        }
+    }
+
+    /// <summary>毛坯 = 手动指定的几何体（BlankDefinitionTypes.FromGeometry）</summary>
+    private static bool SetBlankFromGeometry(CAMSetup setup, GeometryGroup blank,
+                                             DisplayableObject target, Action<string> log)
+    {
+        try
+        {
+            blank.BlankDefinitionType = GeometryGroup.BlankDefinitionTypes.FromGeometry;
+
+            object? list = GetProp(blank, "GeometryList");
+            object? set = list?.GetType()
+                               .GetMethod("FindItem", new[] { typeof(int) })
+                               ?.Invoke(list, new object[] { 0 });
+
+            object? collector = set == null ? null : GetProp(set, "ScCollector");
+            if (collector == null)
+            {
+                log("  [警告] 毛坯几何集拿不到 ScCollector");
+                return false;
+            }
+
+            Part work = NXOpen.Session.GetSession().Parts.Work;
+
+            var opt = work.ScRuleFactory.CreateRuleOptions();
+            opt.SetSelectedFromInactive(false);
+            NXOpen.Body? body = target as NXOpen.Body;
+            if (body == null)
+            {
+                log("  [提示] 选中的不是实体，毛坯改用自动块");
+                return false;
+            }
+
+            var rule = work.ScRuleFactory.CreateRuleBodyDumb(new[] { body }, true, opt);
+            opt.Dispose();
+
+            collector.GetType()
+                     .GetMethod("ReplaceRules", new[] { typeof(SelectionIntentRule[]), typeof(bool) })
+                     ?.Invoke(collector, new object[] { new SelectionIntentRule[] { rule }, false });
+
+            log("  毛坯: 手动指定几何体");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            log("  [警告] 手动毛坯失败: " + ex.Message);
+            return false;
+        }
+    }
+
+    /// <summary>检查体（避让几何）</summary>
+    private static void AssignCheck(CAMSetup setup, object builder, Tag checkTag, Action<string> log)
+    {
+        try
+        {
+            TaggedObject? obj = null;
+            try { obj = NXOpen.Session.GetSession().GetObjectManager().GetTaggedObject(checkTag); }
+            catch { }
+
+            if (obj == null) return;
+
+            DisplayableObject? target = ResolveDisplayable(obj, log);
+            if (target == null) return;
+
+            Geometry? check = GetProp(builder, "CheckGeometry") as Geometry;
+            if (check == null)
+            {
+                log("  [警告] 该 builder 没有 CheckGeometry，检查体未设置");
+                return;
+            }
+
+            check.AppendGeometrySet(null, new DisplayableObject[] { target });
+            log("  检查体: 已设置");
+        }
+        catch (Exception ex)
+        {
+            log("  [警告] 设置检查体失败: " + ex.Message);
         }
     }
 

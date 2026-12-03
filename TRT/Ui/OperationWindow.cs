@@ -27,6 +27,9 @@ public sealed class OperationWindow : Form
     private NumericUpDown _numStep = null!, _numDepth = null!, _numRpm = null!, _numFeed = null!;
     private Label _lblBody = null!;
     private DataGridView _gridSets = null!;
+    private Label _lblBlank = null!, _lblCheck = null!;
+
+    private NXOpen.Tag _blankTag, _checkTag;
 
     /// <summary>切削面积的所有「集」，每个元素是一组面的 Tag</summary>
     private readonly List<NXOpen.Tag[]> _cutSets = new();
@@ -38,6 +41,12 @@ public sealed class OperationWindow : Form
 
     /// <summary>请求在 NX 里选择切削区域</summary>
     public event EventHandler? FacesSelectRequested;
+
+    /// <summary>请求在 NX 里选择毛坯</summary>
+    public event EventHandler? BlankSelectRequested;
+
+    /// <summary>请求在 NX 里选择检查体</summary>
+    public event EventHandler? CheckSelectRequested;
 
     /// <summary>点了「应用」（不关窗口，只创建）</summary>
     public event EventHandler? ApplyRequested;
@@ -71,12 +80,21 @@ public sealed class OperationWindow : Form
         // 右侧内容
         _host = new Panel { Dock = DockStyle.Fill, Padding = new Padding(12, 12, 12, 8), BackColor = Theme.WindowBg };
 
-        // 底部
-        var bottom = new Panel { Dock = DockStyle.Bottom, Height = 56, BackColor = Theme.WindowBg, Padding = new Padding(0, 8, 12, 8) };
-        var btnOk = new Button { Text = "创建刀路", Size = new Size(104, 34), Location = new Point(688, 11), Tag = "primary", UseVisualStyleBackColor = true };
-        var btnApply = new Button { Text = "应用", Size = new Size(92, 34), Location = new Point(798, 11), UseVisualStyleBackColor = true };
-        var btnCancel = new Button { Text = "取消", Size = new Size(92, 34), Location = new Point(896, 11), UseVisualStyleBackColor = true };
-        btnOk.Anchor = btnApply.Anchor = btnCancel.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+        // 底部按钮条：用 FlowLayoutPanel 右对齐，绝对坐标在不同窗口宽度下会把按钮挤出可视区
+        var bottom = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Bottom,
+            Height = 58,
+            FlowDirection = FlowDirection.RightToLeft,
+            WrapContents = false,
+            Padding = new Padding(0, 12, 14, 12),
+            BackColor = Theme.WindowBg
+        };
+
+        var btnOk = new Button { Text = "创建刀路", Size = new Size(112, 34), Tag = "primary", UseVisualStyleBackColor = true };
+        var btnApply = new Button { Text = "应用", Size = new Size(84, 34), UseVisualStyleBackColor = true };
+        var btnCancel = new Button { Text = "取消", Size = new Size(84, 34), UseVisualStyleBackColor = true };
+
         bottom.Controls.Add(btnOk);
         bottom.Controls.Add(btnApply);
         bottom.Controls.Add(btnCancel);
@@ -102,6 +120,8 @@ public sealed class OperationWindow : Form
         {
             LastSettings = GetSettings();     // 先取值：Close() 之后控件就销毁了
             LastCutSets = new List<NXOpen.Tag[]>(_cutSets);
+            LastBlankTag = _blankTag;
+            LastCheckTag = _checkTag;
             DialogResult = DialogResult.OK;
             Close();
         };
@@ -109,6 +129,8 @@ public sealed class OperationWindow : Form
         {
             LastSettings = GetSettings();
             LastCutSets = new List<NXOpen.Tag[]>(_cutSets);
+            LastBlankTag = _blankTag;
+            LastCheckTag = _checkTag;
             ApplyRequested?.Invoke(this, EventArgs.Empty);
         };
         btnCancel.Click += (_, _) => { DialogResult = DialogResult.Cancel; Close(); };
@@ -238,36 +260,42 @@ public sealed class OperationWindow : Form
     {
         var page = new Panel { BackColor = Theme.WindowBg };
 
-        var g = Group("几何体", 0, 0, 760, 430, out int t);
+        var g = Group("几何体", 0, 0, 760, 470, out int t);
 
         // ---- 部件 ----
-        _lblBody = new Label
-        {
-            Text = "未选择",
-            Location = new Point(150, t + 4),
-            Size = new Size(430, 26),
-            BorderStyle = BorderStyle.FixedSingle,
-            BackColor = Color.White,
-            ForeColor = Theme.TextMuted,
-            TextAlign = ContentAlignment.MiddleLeft,
-            Padding = new Padding(6, 0, 0, 0)
-        };
-
-        var btnBody = new Button { Text = "选择", Location = new Point(590, t + 2), Size = new Size(80, 30), UseVisualStyleBackColor = true };
-        btnBody.Click += (_, _) => BodySelectRequested?.Invoke(this, EventArgs.Empty);
-
+        _lblBody = MakeSlot(t);
+        var b1 = MakePickButton(t, "选择");
+        b1.Click += (_, _) => BodySelectRequested?.Invoke(this, EventArgs.Empty);
         g.Controls.Add(RowLabel("部件", 12, t));
         g.Controls.Add(_lblBody);
-        g.Controls.Add(btnBody);
+        g.Controls.Add(b1);
+
+        // ---- 毛坯 ----
+        int y = t + 46;
+        _lblBlank = MakeSlot(y);
+        var b2 = MakePickButton(y, "选择");
+        b2.Click += (_, _) => BlankSelectRequested?.Invoke(this, EventArgs.Empty);
+        g.Controls.Add(RowLabel("毛坯", 12, y));
+        g.Controls.Add(_lblBlank);
+        g.Controls.Add(b2);
+
+        // ---- 检查体 ----
+        y += 46;
+        _lblCheck = MakeSlot(y);
+        var b3 = MakePickButton(y, "选择");
+        b3.Click += (_, _) => CheckSelectRequested?.Invoke(this, EventArgs.Empty);
+        g.Controls.Add(RowLabel("检查体", 12, y));
+        g.Controls.Add(_lblCheck);
+        g.Controls.Add(b3);
 
         // ---- 切削面积（集列表）----
-        int y = t + 48;
+        y += 56;
         g.Controls.Add(RowLabel("切削面积", 12, y));
 
         _gridSets = new DataGridView
         {
             Location = new Point(150, y),
-            Size = new Size(430, 150),
+            Size = new Size(430, 130),
             AllowUserToAddRows = false,
             AllowUserToDeleteRows = false,
             RowHeadersVisible = false,
@@ -276,8 +304,7 @@ public sealed class OperationWindow : Form
             SelectionMode = DataGridViewSelectionMode.FullRowSelect,
             BackgroundColor = Color.White,
             BorderStyle = BorderStyle.FixedSingle,
-            AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill,
-            ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing
+            AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill
         };
         _gridSets.Columns.Add("cSet", "集");
         _gridSets.Columns.Add("cCount", "项数");
@@ -296,10 +323,12 @@ public sealed class OperationWindow : Form
 
         var tip = new Label
         {
-            Text = "部件：赋给 WORKPIECE，只能选实体\r\n" +
-                   "切削面积：每个「集」是一组面，对应 NX 工序里的切削面积列表",
+            Text = "部件：只能选实体，赋给 WORKPIECE\r\n" +
+                   "毛坯：不选则自动块（四周 5mm）\r\n" +
+                   "检查体：避让几何，可不选\r\n" +
+                   "切削面积：每个「集」是一组面",
             AutoSize = true,
-            Location = new Point(12, y + 176),
+            Location = new Point(12, y + 140),
             ForeColor = Theme.TextMuted
         };
         g.Controls.Add(tip);
@@ -307,6 +336,49 @@ public sealed class OperationWindow : Form
         page.Controls.Add(g);
         return page;
     }
+
+    /// <summary>一行里用来显示"已选择 xxx"的文本框样式标签</summary>
+    private Label MakeSlot(int y) => new()
+    {
+        Text = "未选择",
+        Location = new Point(150, y + 4),
+        Size = new Size(430, 26),
+        BorderStyle = BorderStyle.FixedSingle,
+        BackColor = Color.White,
+        ForeColor = Theme.TextMuted,
+        TextAlign = ContentAlignment.MiddleLeft,
+        Padding = new Padding(6, 0, 0, 0)
+    };
+
+    private Button MakePickButton(int y, string text) => new()
+    {
+        Text = text,
+        Location = new Point(590, y + 2),
+        Size = new Size(80, 30),
+        UseVisualStyleBackColor = true
+    };
+
+    /// <summary>回填毛坯</summary>
+    public void SetBlank(NXOpen.Tag tag, string text)
+    {
+        _blankTag = tag;
+        _lblBlank.Text = text;
+        _lblBlank.ForeColor = Theme.Text;
+    }
+
+    /// <summary>回填检查体</summary>
+    public void SetCheck(NXOpen.Tag tag, string text)
+    {
+        _checkTag = tag;
+        _lblCheck.Text = text;
+        _lblCheck.ForeColor = Theme.Text;
+    }
+
+    /// <summary>毛坯 Tag（窗口关闭后仍可用）</summary>
+    public NXOpen.Tag LastBlankTag { get; private set; }
+
+    /// <summary>检查体 Tag</summary>
+    public NXOpen.Tag LastCheckTag { get; private set; }
 
     /// <summary>添加一个集（由 MainForm 选完面后调用）</summary>
     public void AddCutSet(NXOpen.Tag[] faces)

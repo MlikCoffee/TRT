@@ -99,7 +99,6 @@ public sealed partial class MainForm : Form
     {
         var root = new TreeNode("TRT 功能");
         root.Nodes.Add(MakeNode("连接 NX", "connect"));
-        root.Nodes.Add(MakeNode("刀路创建", "toolpath"));
         root.Nodes.Add(MakeNode("工序创建", "opwin"));
         root.Nodes.Add(MakeNode("自定义刀轨", "custompath"));
 
@@ -173,7 +172,6 @@ public sealed partial class MainForm : Form
         if (key == "opwin") OpenOperationWindow();
 
         if (key == "tools") _toolLibPage?.Reload();
-        if (key == "toolpath" && _session != null) RefreshToolList();
     }
 
     private Control GetPage(string key)
@@ -181,8 +179,7 @@ public sealed partial class MainForm : Form
         if (_pages.TryGetValue(key, out Control? cached)) return cached;
 
         Control page;
-        if (key == "toolpath") page = _toolpathPage;
-        else if (key == "custompath") page = _customPathPage;
+        if (key == "custompath") page = _customPathPage;
         else if (key == "connect") page = BuildHomePage();
         else if (key == "hub_tools") page = BuildHubTools();
         else if (key == "hub_docs") page = BuildHubDocs();
@@ -312,16 +309,20 @@ public sealed partial class MainForm : Form
         foreach (string t in _partTools) if (!names.Contains(t)) names.Add(t);
         w.SetTools(names);
 
-        w.BodySelectRequested += async (_, _) => await PickForOpWindow(true);
-        w.FacesSelectRequested += async (_, _) => await PickForOpWindow(false);
-        w.ApplyRequested += async (_, _) => await CreateFromOpWindow(w.LastSettings, w.LastCutSets);
+        w.BodySelectRequested += async (_, _) => await PickForOpWindow("body");
+        w.BlankSelectRequested += async (_, _) => await PickForOpWindow("blank");
+        w.CheckSelectRequested += async (_, _) => await PickForOpWindow("check");
+        w.FacesSelectRequested += async (_, _) => await PickForOpWindow("area");
+        w.ApplyRequested += async (_, _) => await CreateFromOpWindow(w.LastSettings, w.LastCutSets, w.LastBlankTag, w.LastCheckTag);
 
         w.FormClosed += async (_, _) =>
         {
             ToolpathSettings? st = w.LastSettings;
             List<Tag[]> sets = w.LastCutSets;
+            Tag bTag = w.LastBlankTag;
+            Tag cTag = w.LastCheckTag;
             if (w.DialogResult == DialogResult.OK && st != null)
-                await CreateFromOpWindow(st, sets);
+                await CreateFromOpWindow(st, sets, bTag, cTag);
 
             _opWindow = null;
         };
@@ -349,13 +350,23 @@ public sealed partial class MainForm : Form
     };
 
     /// <summary>在 NX 里选对象，结果回填到工序窗口</summary>
-    private async Task PickForOpWindow(bool body)
+    private async Task PickForOpWindow(string kind)
     {
         if (_session == null) { Log("请先连接 NX。"); return; }
         if (_busy) return;
 
-        SetBusy(true, body ? "NX 状态：请选择部件 ..." : "NX 状态：请选择切削面积 ...");
-        Log(body ? "请在 NX 图形窗口中选择部件实体 ..." : "请在 NX 图形窗口中选择切削面积的面 ...");
+        bool isFace = kind == "area";
+
+        string label = kind switch
+        {
+            "body" => "部件",
+            "blank" => "毛坯",
+            "check" => "检查体",
+            _ => "切削面积"
+        };
+
+        SetBusy(true, $"NX 状态：请选择{label} ...");
+        Log($"请在 NX 图形窗口中选择{label}{(isFace ? "的面" : "（实体）")} ...");
 
         try
         {
@@ -364,18 +375,18 @@ public sealed partial class MainForm : Form
                 UI ui = NxRemoting.Ui!;
                 var scope = NXOpen.Selection.SelectionScope.WorkPart;
 
-                if (body)
+                if (!isFace)
                 {
                     NXObject? obj = null;
                     Point3d cursor;
-                    ui.SelectionManager.SelectObject("选择部件（实体）", "选择部件", scope,
+                    ui.SelectionManager.SelectObject($"选择{label}（实体）", $"选择{label}", scope,
                         NXOpen.Selection.SelectionAction.ClearAndEnableSpecific,
                         false, false, BodyMask(), out obj, out cursor);
                     return obj == null ? null : new[] { obj };
                 }
 
                 NXObject[]? objs = null;
-                ui.SelectionManager.SelectObjects("选择切削面积（面）", "选择切削面积", scope,
+                ui.SelectionManager.SelectObjects($"选择{label}（面）", $"选择{label}", scope,
                     NXOpen.Selection.SelectionAction.ClearAndEnableSpecific,
                     false, false, FaceMask(), out objs);
                 return objs;
@@ -383,18 +394,31 @@ public sealed partial class MainForm : Form
 
             if (picked == null || picked.Length == 0) { Log("没有选中任何对象。"); return; }
 
-            if (body)
-            {
-                _winBodyTag = picked[0].Tag;
-                string txt = $"{picked[0].GetType().Name} #{picked[0].Tag}";
-                _opWindow?.SetBodyText(txt);
-                Log($"已选择部件: {txt}");
-            }
-            else
+            if (kind == "area")
             {
                 _opWindow?.AddCutSet(picked.Select(o => o.Tag).ToArray());
                 Log($"已添加切削面积集: {picked.Length} 个面");
+                return;
             }
+
+            Tag tag = picked[0].Tag;
+            string txt = $"{picked[0].GetType().Name} #{tag}";
+
+            switch (kind)
+            {
+                case "body":
+                    _winBodyTag = tag;
+                    _opWindow?.SetBodyText(txt);
+                    break;
+                case "blank":
+                    _opWindow?.SetBlank(tag, txt);
+                    break;
+                case "check":
+                    _opWindow?.SetCheck(tag, txt);
+                    break;
+            }
+
+            Log($"已选择{label}: {txt}");
         }
         catch (Exception ex)
         {
@@ -409,7 +433,8 @@ public sealed partial class MainForm : Form
     }
 
     /// <summary>用工序窗口的参数真正创建工序</summary>
-    private async Task CreateFromOpWindow(ToolpathSettings? st, List<Tag[]>? cutSets)
+    private async Task CreateFromOpWindow(ToolpathSettings? st, List<Tag[]>? cutSets,
+                                          Tag blankTag, Tag checkTag)
     {
         if (st == null) return;
         if (_session == null) { Log("请先连接 NX。"); return; }
