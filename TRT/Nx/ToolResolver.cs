@@ -255,22 +255,31 @@ internal static class ToolResolver
 
         SetString(b, "Description", string.IsNullOrWhiteSpace(def.Note) ? def.Name : def.Note);
 
-        bool hasNo = int.TryParse(def.ToolNo, out int no) && no > 0;
-        bool hasAdj = int.TryParse(def.OffsetNo, out int adj) && adj > 0;
+        // ---- 刀号 / 刀补 ----
+        // 规则（用户 2026-12-03 要求）：
+        //   · 刀具库里填了 刀号 / 补正号 → 用它
+        //   · 没填 → 继承刀槽编号（不是固定 1）
+        int toolNo = 0;
+        if (int.TryParse(def.ToolNo, out int no) && no > 0) toolNo = no;
+        else if (def.PocketNo is int pn1 and > 0) toolNo = pn1;
 
-        if (hasNo) SetInt(b, "TlNumberBuilder", no);
-        if (hasAdj)
+        int adjNo = 0;
+        if (int.TryParse(def.OffsetNo, out int adj) && adj > 0) adjNo = adj;
+        else if (def.PocketNo is int pn2 and > 0) adjNo = pn2;
+
+        if (toolNo > 0) SetInt(b, "TlNumberBuilder", toolNo);
+        if (adjNo > 0)
         {
-            SetInt(b, "TlAdjRegBuilder", adj);
-            SetInt(b, "TlCutcomRegBuilder", adj);
+            SetInt(b, "TlAdjRegBuilder", adjNo);      // 补偿寄存器
+            SetInt(b, "TlCutcomRegBuilder", adjNo);   // 刀具补偿寄存器
         }
 
         if (!string.IsNullOrWhiteSpace(def.HolderName))
             SetString(b, "TlHolderDescription", def.HolderName);
 
         log($"    尺寸: D{def.Diameter} R{def.Corner} 刃长{def.FluteLength} 长度{def.EffectiveLength}{extra}");
-        if (hasNo) log($"    刀号 T{no}");
-        if (hasAdj) log($"    补正号 D{adj}");
+        if (toolNo > 0) log($"    刀号 T{toolNo}" + (def.ToolNo is null or "" ? "（继承刀槽编号）" : ""));
+        if (adjNo > 0) log($"    刀补 D{adjNo}" + (def.OffsetNo is null or "" ? "（继承刀槽编号）" : ""));
     }
 
     /// <summary>设置 "xxxBuilder.Value = double"</summary>

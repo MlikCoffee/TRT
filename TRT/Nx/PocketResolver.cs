@@ -113,6 +113,10 @@ internal static class PocketResolver
             // 刀槽 ID 字符串（对话框里「刀槽 ID」那一栏，按编号模式就是编号的文本）
             try { b.PocketIdStringBuilder.Value = pocketNo.ToString(); } catch { }
 
+            // 调整号 / 切补号 —— 和刀槽编号一致（journal 里就是 18/18/18）
+            try { b.AdjustIdBuilder.Value = pocketNo; } catch { }
+            try { b.CutcomIdBuilder.Value = pocketNo; } catch { }
+
             // 容量
             b.NumberOfTools = capacity;
 
