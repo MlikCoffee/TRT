@@ -226,6 +226,10 @@ internal static class ToolResolver
         SetDouble(b, "TlHeightBuilder", def.EffectiveLength);
         SetDouble(b, "TlFluteLnBuilder", def.FluteLength);
 
+        // 颈部直径：只有 T 型刀用得上（ND），平底/球头/钻头/丝锥不设置
+        if (kind == ToolKind.TCutter && def.NeckDia.HasValue && def.NeckDia.Value > 0)
+            SetDouble(b, "TlShankDiaBuilder", def.NeckDia.Value);
+
         string extra = "";
 
         switch (kind)
@@ -256,30 +260,35 @@ internal static class ToolResolver
         SetString(b, "Description", string.IsNullOrWhiteSpace(def.Note) ? def.Name : def.Note);
 
         // ---- 刀号 / 刀补 ----
-        // 规则（用户 2026-12-03 要求）：
-        //   · 刀具库里填了 刀号 / 补正号 → 用它
-        //   · 没填 → 继承刀槽编号（不是固定 1）
-        int toolNo = 0;
-        if (int.TryParse(def.ToolNo, out int no) && no > 0) toolNo = no;
-        else if (def.PocketNo is int pn1 and > 0) toolNo = pn1;
+        // 统一规则（用户 2026-12-03 要求）：
+        //   刀具库里**没填** → 一律用 NX 原生继承（从所在刀槽继承），不做局部定义
+        //   刀具库里**填了** → 才局部定义
+        // 这样避免"刀具上另设一套编号"和刀槽不一致导致撞刀。
+        bool toolNoExplicit = int.TryParse(def.ToolNo, out int toolNo) && toolNo > 0;
+        bool adjExplicit = int.TryParse(def.OffsetNo, out int adj) && adj > 0;
 
-        int adjNo = 0;
-        if (int.TryParse(def.OffsetNo, out int adj) && adj > 0) adjNo = adj;
-        else if (def.PocketNo is int pn2 and > 0) adjNo = pn2;
+        if (toolNoExplicit) SetInt(b, "TlNumberBuilder", toolNo);
+        else SetInherit(b, "TlNumberBuilder");
 
-        if (toolNo > 0) SetInt(b, "TlNumberBuilder", toolNo);
-        if (adjNo > 0)
+        if (adjExplicit)
         {
-            SetInt(b, "TlAdjRegBuilder", adjNo);      // 补偿寄存器
-            SetInt(b, "TlCutcomRegBuilder", adjNo);   // 刀具补偿寄存器
+            SetInt(b, "TlAdjRegBuilder", adj);
+            SetInt(b, "TlCutcomRegBuilder", adj);
+        }
+        else
+        {
+            SetInherit(b, "TlAdjRegBuilder");
+            SetInherit(b, "TlCutcomRegBuilder");
         }
 
         if (!string.IsNullOrWhiteSpace(def.HolderName))
             SetString(b, "TlHolderDescription", def.HolderName);
 
-        log($"    尺寸: D{def.Diameter} R{def.Corner} 刃长{def.FluteLength} 长度{def.EffectiveLength}{extra}");
-        if (toolNo > 0) log($"    刀号 T{toolNo}" + (def.ToolNo is null or "" ? "（继承刀槽编号）" : ""));
-        if (adjNo > 0) log($"    刀补 D{adjNo}" + (def.OffsetNo is null or "" ? "（继承刀槽编号）" : ""));
+        string neigh = (kind == ToolKind.TCutter && def.NeckDia.HasValue)
+            ? $"  颈径{def.NeckDia.Value}" : "";
+        log($"    尺寸: D{def.Diameter} R{def.Corner} 刃长{def.FluteLength} 长度{def.EffectiveLength}{neigh}{extra}");
+        log(toolNoExplicit ? $"    刀号 T{toolNo}（局部定义）" : "    刀号：继承刀槽编号");
+        log(adjExplicit ? $"    刀补 D{adj}（局部定义）" : "    刀补：继承刀槽编号");
     }
 
     /// <summary>设置 "xxxBuilder.Value = double"</summary>
@@ -310,6 +319,20 @@ internal static class ToolResolver
         try
         {
             b.GetType().GetProperty(propName)?.SetValue(b, value);
+        }
+        catch { }
+    }
+
+    /// <summary>
+    /// 把某个 Inheritable*Builder 设为「继承」（InheritanceStatus = true），
+    /// 不做局部定义。这样刀具的刀补会从所在刀槽继承。
+    /// </summary>
+    private static void SetInherit(object b, string propName)
+    {
+        try
+        {
+            object? inner = b.GetType().GetProperty(propName)?.GetValue(b);
+            inner?.GetType().GetProperty("InheritanceStatus")?.SetValue(inner, true);
         }
         catch { }
     }

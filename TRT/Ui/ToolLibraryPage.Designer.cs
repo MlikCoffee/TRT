@@ -1,4 +1,4 @@
-namespace TRT
+﻿namespace TRT
 {
     partial class ToolLibraryPage
     {
@@ -30,6 +30,7 @@ namespace TRT
             this.colName = new System.Windows.Forms.DataGridViewTextBoxColumn();
             this.colType = new System.Windows.Forms.DataGridViewComboBoxColumn();
             this.colDiameter = new System.Windows.Forms.DataGridViewTextBoxColumn();
+            this.colNeckDia = new System.Windows.Forms.DataGridViewTextBoxColumn();
             this.colCorner = new System.Windows.Forms.DataGridViewTextBoxColumn();
             this.colFlute = new System.Windows.Forms.DataGridViewTextBoxColumn();
             this.colEffective = new System.Windows.Forms.DataGridViewTextBoxColumn();
@@ -143,6 +144,7 @@ namespace TRT
             this.colName,
             this.colType,
             this.colDiameter,
+            this.colNeckDia,
             this.colCorner,
             this.colFlute,
             this.colEffective,
@@ -196,6 +198,14 @@ namespace TRT
             this.colDiameter.Name = "colDiameter";
             this.colDiameter.SortMode = System.Windows.Forms.DataGridViewColumnSortMode.NotSortable;
             this.colDiameter.Width = 80;
+            // 
+            // colNeckDia
+            // 
+            this.colNeckDia.DataPropertyName = "NeckDia";
+            this.colNeckDia.HeaderText = "颈径(T型刀)";
+            this.colNeckDia.Name = "colNeckDia";
+            this.colNeckDia.SortMode = System.Windows.Forms.DataGridViewColumnSortMode.NotSortable;
+            this.colNeckDia.Width = 84;
             // 
             // colCorner
             // 
@@ -275,7 +285,7 @@ namespace TRT
             this.colPocketName.HeaderText = "刀槽名";
             this.colPocketName.Name = "colPocketName";
             this.colPocketName.SortMode = System.Windows.Forms.DataGridViewColumnSortMode.NotSortable;
-            this.colPocketName.Width = 90;
+            this.colPocketName.Width = 70;
             // 
             // colHolderName
             // 
@@ -291,7 +301,7 @@ namespace TRT
             this.colNote.HeaderText = "备注";
             this.colNote.Name = "colNote";
             this.colNote.SortMode = System.Windows.Forms.DataGridViewColumnSortMode.NotSortable;
-            this.colNote.Width = 130;
+            this.colNote.Width = 70;
             // 
             // statusLabel
             // 
@@ -333,6 +343,7 @@ namespace TRT
         private System.Windows.Forms.DataGridViewTextBoxColumn colName;
         private System.Windows.Forms.DataGridViewComboBoxColumn colType;
         private System.Windows.Forms.DataGridViewTextBoxColumn colDiameter;
+        private System.Windows.Forms.DataGridViewTextBoxColumn colNeckDia;
         private System.Windows.Forms.DataGridViewTextBoxColumn colCorner;
         private System.Windows.Forms.DataGridViewTextBoxColumn colFlute;
         private System.Windows.Forms.DataGridViewTextBoxColumn colEffective;

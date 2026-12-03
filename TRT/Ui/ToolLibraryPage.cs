@@ -41,6 +41,7 @@ public sealed partial class ToolLibraryPage : UserControl
 
         dgvTools.DataSource = _items;
         dgvTools.CellEndEdit += (_, _) => MarkDirty();
+        dgvTools.CellFormatting += OnCellFormatting;
 
         Reload();
     }
@@ -49,6 +50,19 @@ public sealed partial class ToolLibraryPage : UserControl
     {
         statusLabel.ForeColor = Color.DarkOrange;
         statusLabel.Text = $"共 {_items.Count} 把刀具　⚠ 有未保存的修改，请点「保存到数据库」";
+    }
+
+    /// <summary>
+    /// 「颈径(T型刀)」只有 T 型刀用得上，其他类型显示成灰色，
+    /// 避免用户以为平底刀也有这个参数。
+    /// </summary>
+    private void OnCellFormatting(object? sender, DataGridViewCellFormattingEventArgs e)
+    {
+        if (e.RowIndex < 0 || e.RowIndex >= _items.Count) return;
+        if (dgvTools.Columns[e.ColumnIndex].Name != "colNeckDia") return;
+
+        if (_items[e.RowIndex].Type != "T型刀")
+            e.CellStyle.ForeColor = Color.Silver;
     }
 
     // ---------------- 载入 ----------------

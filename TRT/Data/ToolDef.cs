@@ -33,6 +33,7 @@ public class ToolDef : INotifyPropertyChanged
     private double _corner = 0.0;
     private double _fluteLength = 20.0;
     private double _effectiveLength = 40.0;
+    private double? _neckDia;
     private string _note = "";
 
     // ---- 工艺 ----
@@ -88,6 +89,13 @@ public class ToolDef : INotifyPropertyChanged
     {
         get => _fluteLength;
         set { _fluteLength = value; OnChanged(nameof(FluteLength)); }
+    }
+
+    /// <summary>颈部直径 mm（T 型刀专用，NX 对话框里的 ND）</summary>
+    public double? NeckDia
+    {
+        get => _neckDia;
+        set { _neckDia = value; OnChanged(nameof(NeckDia)); }
     }
 
     /// <summary>有效长度 mm</summary>
@@ -222,6 +230,7 @@ public class ToolDef : INotifyPropertyChanged
         Corner = Corner,
         FluteLength = FluteLength,
         EffectiveLength = EffectiveLength,
+        NeckDia = NeckDia,
         Note = Note,
         ToolNo = ToolNo,
         OffsetNo = OffsetNo,
