@@ -100,6 +100,7 @@ public sealed partial class MainForm : Form
         var root = new TreeNode("TRT 功能");
         root.Nodes.Add(MakeNode("连接 NX", "connect"));
         root.Nodes.Add(MakeNode("刀路创建", "toolpath"));
+        root.Nodes.Add(MakeNode("工序创建", "opwin"));
         root.Nodes.Add(MakeNode("自定义刀轨", "custompath"));
 
         // 工具库 / 文档库 是入口页：点击后显示卡片，卡片再打开独立窗口
@@ -183,6 +184,7 @@ public sealed partial class MainForm : Form
         else if (key == "connect") page = BuildHomePage();
         else if (key == "hub_tools") page = BuildHubTools();
         else if (key == "hub_docs") page = BuildHubDocs();
+        else if (key == "opwin") page = BuildOpWindowPage();
         else if (key == "tools") page = BuildToolLibPage();
         else if (key == "pockets") page = BuildPocketPage();
         else if (key == "tapstd") page = BuildTapStdPage();
@@ -223,13 +225,187 @@ public sealed partial class MainForm : Form
         return hub;
     }
 
-    private Control BuildHubDocs()
-    {
+    private Control BuildHubDocs()    {
         var hub = new HubPage("文档库", "标准数据与工艺参数，供刀具库和建刀流程查询");
         hub.AddCard("tapstd", "丝锥标准", "112 条：公制粗牙/细牙、英制 UNC/UNF/BSW、管螺纹，含螺距与底孔");
         hub.AddCard("tapparam", "丝锥切削参数", "16 组：4 材料 × 2 丝锥类型 × 2 规格段 → 推荐转速/进给");
         hub.CardOpened += (_, k) => OpenWindow(k);
         return hub;
+    }
+
+    // ================= 工序创建窗口 =================
+    private OperationWindow? _opWindow;
+    private Tag _winBodyTag;
+    private int _winFaceCount;
+    private Tag[] _winFaceTags = Array.Empty<Tag>();
+
+    private Control BuildOpWindowPage()
+    {
+        var hub = new HubPage("工序创建", "独立窗口，按 NX 工序对话框的分类组织参数");
+        hub.AddCard("opwin", "创建工序", "主要 / 几何体 / 进给率和速度：部件与切削面积分别选择");
+        hub.CardOpened += (_, _) => OpenOperationWindow();
+        return hub;
+    }
+
+    private void OpenOperationWindow()
+    {
+        if (_session == null) { Log("请先连接 NX。"); return; }
+
+        if (_opWindow != null && !_opWindow.IsDisposed)
+        {
+            _opWindow.Activate();
+            return;
+        }
+
+        _winBodyTag = _selectedBodyTag;
+        _winFaceCount = 0;
+        _winFaceTags = Array.Empty<Tag>();
+
+        var w = new OperationWindow();
+        _opWindow = w;
+
+        var names = new List<string>();
+        foreach (ToolDef t in ToolDb.Load()) names.Add(t.Name);
+        foreach (string t in _partTools) if (!names.Contains(t)) names.Add(t);
+        w.SetTools(names);
+
+        w.BodySelectRequested += async (_, _) => await PickForOpWindow(true);
+        w.FacesSelectRequested += async (_, _) => await PickForOpWindow(false);
+        w.ApplyRequested += async (_, _) => await CreateFromOpWindow(w.LastSettings);
+
+        w.FormClosed += async (_, _) =>
+        {
+            ToolpathSettings? st = w.LastSettings;
+            if (w.DialogResult == DialogResult.OK && st != null)
+                await CreateFromOpWindow(st);
+
+            _opWindow = null;
+        };
+
+        w.Show(this);
+        Log("打开工序创建窗口");
+    }
+
+    /// <summary>面的选择掩码：类型=实体(70)，子类型=面(2)，实体子类型=任意面(20)</summary>
+    private static NXOpen.Selection.MaskTriple[] FaceMask() => new[]
+    {
+        new NXOpen.Selection.MaskTriple(
+            NXOpen.UF.UFConstants.UF_solid_type,
+            NXOpen.UF.UFConstants.UF_solid_face_subtype,
+            NXOpen.UF.UFConstants.UF_UI_SEL_FEATURE_ANY_FACE)
+    };
+
+    /// <summary>体的选择掩码：类型=实体(70)，子类型=体(0)</summary>
+    private static NXOpen.Selection.MaskTriple[] BodyMask() => new[]
+    {
+        new NXOpen.Selection.MaskTriple(
+            NXOpen.UF.UFConstants.UF_solid_type,
+            NXOpen.UF.UFConstants.UF_solid_body_subtype,
+            NXOpen.UF.UFConstants.UF_UI_SEL_FEATURE_BODY)
+    };
+
+    /// <summary>在 NX 里选对象，结果回填到工序窗口</summary>
+    private async Task PickForOpWindow(bool body)
+    {
+        if (_session == null) { Log("请先连接 NX。"); return; }
+        if (_busy) return;
+
+        SetBusy(true, body ? "NX 状态：请选择部件 ..." : "NX 状态：请选择切削面积 ...");
+        Log(body ? "请在 NX 图形窗口中选择部件实体 ..." : "请在 NX 图形窗口中选择切削面积的面 ...");
+
+        try
+        {
+            NXObject[]? picked = await Task.Run(() =>
+            {
+                UI ui = NxRemoting.Ui!;
+                var scope = NXOpen.Selection.SelectionScope.WorkPart;
+
+                if (body)
+                {
+                    NXObject? obj = null;
+                    Point3d cursor;
+                    ui.SelectionManager.SelectObject("选择部件（实体）", "选择部件", scope,
+                        NXOpen.Selection.SelectionAction.ClearAndEnableSpecific,
+                        false, false, BodyMask(), out obj, out cursor);
+                    return obj == null ? null : new[] { obj };
+                }
+
+                NXObject[]? objs = null;
+                ui.SelectionManager.SelectObjects("选择切削面积（面）", "选择切削面积", scope,
+                    NXOpen.Selection.SelectionAction.ClearAndEnableSpecific,
+                    false, false, FaceMask(), out objs);
+                return objs;
+            });
+
+            if (picked == null || picked.Length == 0) { Log("没有选中任何对象。"); return; }
+
+            if (body)
+            {
+                _winBodyTag = picked[0].Tag;
+                string txt = $"{picked[0].GetType().Name} #{picked[0].Tag}";
+                _opWindow?.SetBodyText(txt);
+                Log($"已选择部件: {txt}");
+            }
+            else
+            {
+                _winFaceCount = picked.Length;
+                _winFaceTags = picked.Select(o => o.Tag).ToArray();
+                _opWindow?.SetAreaText($"{picked.Length} 个面");
+                Log($"已选择切削面积: {picked.Length} 个面");
+            }
+        }
+        catch (Exception ex)
+        {
+            Log("[失败] 选择: " + Describe(ex));
+        }
+        finally
+        {
+            SetBusy(false);
+            lblStatus.Text = "NX 状态：已连接";
+            lblStatus.ForeColor = Color.SeaGreen;
+        }
+    }
+
+    /// <summary>用工序窗口的参数真正创建工序</summary>
+    private async Task CreateFromOpWindow(ToolpathSettings? st)
+    {
+        if (st == null) return;
+        if (_session == null) { Log("请先连接 NX。"); return; }
+        if (_busy) return;
+
+        (string typeName, string subtypeName) = MapOperationType(st.OperationType);
+        Log($"工序窗口 -> 创建：名称={st.OperationName} 类型={st.OperationType} 刀具={st.ToolName}");
+
+        SetBusy(true, "NX 状态：正在生成刀路 ...");
+
+        NXOpen.Session session = _session;
+        Tag body = _winBodyTag;
+        Tag[] faces = _winFaceTags;
+
+        try
+        {
+            await Task.Run(() =>
+            {
+                Part? work = session.Parts.Work;
+                if (work == null) { Log("[失败] NX 里没有打开的部件"); return; }
+
+                OpCreate.OnPart(session, work, typeName, subtypeName, st.OperationName,
+                    st.ToolName, st, body, Log, false, false, faces);
+            });
+
+            Log($"[完成] 工序 {st.OperationName} 已创建" +
+                (faces.Length > 0 ? $"（切削区域 {faces.Length} 个面）" : ""));
+        }
+        catch (Exception ex)
+        {
+            Log("[异常] " + Describe(ex));
+        }
+        finally
+        {
+            SetBusy(false);
+            lblStatus.Text = "NX 状态：已连接";
+            lblStatus.ForeColor = Color.SeaGreen;
+        }
     }
 
     // ================= 独立窗口 =================

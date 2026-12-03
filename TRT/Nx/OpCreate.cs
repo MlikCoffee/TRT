@@ -20,7 +20,8 @@ internal static class OpCreate
                               Tag bodyTag,
                               Action<string> log,
                               bool stopAfterGeometry = false,
-                              bool skipGenerate = false)
+                              bool skipGenerate = false,
+                              Tag[]? faceTags = null)
     {
         CAMSetup? setup = part.CAMSetup;
         if (setup == null)
@@ -179,6 +180,10 @@ internal static class OpCreate
             ApplyParameters(newOp, settings, log);
             ApplyFeedsAndDepth(setup, newOp, settings, log);
         }
+
+        // ---- 切削区域（指定切削区域）----
+        if (faceTags != null && faceTags.Length > 0)
+            AssignCutArea(setup, part, newOp, faceTags, log);
 
         // ---- 生成 ----
         if (skipGenerate)
@@ -393,6 +398,150 @@ internal static class OpCreate
     /// 逐个尝试 Create*Builder 工厂方法，拿到非空的那个，
     /// 再用反射设 DepthPerCut / FeedsBuilder.FeedCutBuilder.Value。
     /// </summary>
+    /// <summary>
+    /// 把选中的面赋给工序的「切削区域」（NX 的「指定切削区域」）。
+    ///
+    /// 配方来自用户录制的 journal（Document\Record\Record选切削区域.cs）：
+    ///
+    ///     b.CutAreaGeometry.InitializeData(false);
+    ///     var set  = (GeometrySet)b.CutAreaGeometry.GeometryList.FindItem(0);
+    ///     var opt  = work.ScRuleFactory.CreateRuleOptions();
+    ///     opt.SetSelectedFromInactive(false);
+    ///     var rule = work.ScRuleFactory.CreateRuleFaceDumb(faces, opt);
+    ///     opt.Dispose();
+    ///     set.ScCollector.ReplaceRules(new SelectionIntentRule[] { rule }, false);
+    ///     b.Commit(); b.Destroy();
+    ///
+    /// 注意：builder 必须用 Commit() 的返回值逻辑（这里不改对象本身，直接 Commit 即可）。
+    /// </summary>
+    private static void AssignCutArea(CAMSetup setup, Part work, NXOpen.CAM.Operation op,
+                                      Tag[] faceTags, Action<string> log)
+    {
+        // ---- 解析面对象 ----
+        var faces = new List<NXOpen.Face>();
+        var om = NXOpen.Session.GetSession().GetObjectManager();
+
+        foreach (Tag t in faceTags)
+        {
+            try
+            {
+                if (om.GetTaggedObject(t) is NXOpen.Face f) faces.Add(f);
+            }
+            catch { }
+        }
+
+        if (faces.Count == 0)
+        {
+            log("  [警告] 切削面积的面解析失败（可能不是面类型）");
+            return;
+        }
+
+        // ---- 取 builder（按工序类型逐个尝试）----
+        object? builder = null;
+        Func<object>[] factories =
+        {
+            () => setup.CAMOperationCollection.CreateCavityMillingBuilder(op),
+            () => setup.CAMOperationCollection.CreatePlanarMillingBuilder(op),
+            () => setup.CAMOperationCollection.CreateZlevelMillingBuilder(op),
+            () => setup.CAMOperationCollection.CreateSurfaceContourBuilder(op),
+            () => setup.CAMOperationCollection.CreateFaceMillingBuilder(op)
+        };
+
+        foreach (Func<object> f in factories)
+        {
+            try
+            {
+                object b0 = f();
+                if (b0 != null) { builder = b0; break; }
+            }
+            catch { }
+        }
+
+        if (builder == null)
+        {
+            log("  [警告] 找不到该工序的 builder，切削面积未设置");
+            return;
+        }
+
+        try
+        {
+            object? cutArea = GetProp(builder, "CutAreaGeometry");
+            if (cutArea == null)
+            {
+                log("  [提示] 该工序类型没有「切削区域」（CutAreaGeometry），已跳过");
+                return;
+            }
+
+            cutArea.GetType()
+                   .GetMethod("InitializeData", new[] { typeof(bool) })
+                   ?.Invoke(cutArea, new object[] { false });
+
+            object? list = GetProp(cutArea, "GeometryList");
+            if (list == null)
+            {
+                log("  [警告] 切削面积没有 GeometryList");
+                return;
+            }
+
+            // ★ 关键：默认的第 0 个集合可能带「只收体」的限制，
+            //   直接往里塞面会无效（实测：选完面工序里还是空的）。
+            //   NX 自己的做法是——删掉默认集，新建一个，追加进去，再往新集里塞面。
+            //   见 journal（Record选切削区域.cs）：
+            //     geometrySetList.Erase(0, ObjectList.DeleteOption.Delete);
+            //     var set = builder.CutAreaGeometry.CreateGeometrySet();
+            //     geometrySetList.Append(set);
+            try
+            {
+                list.GetType().GetMethod("Erase", new[] { typeof(int), typeof(NXOpen.ObjectList.DeleteOption) })
+                    ?.Invoke(list, new object[] { 0, NXOpen.ObjectList.DeleteOption.Delete });
+            }
+            catch (Exception ex)
+            {
+                log("  [提示] 删除默认几何集失败（继续）: " + ex.Message);
+            }
+
+            object? set = cutArea.GetType()
+                                 .GetMethod("CreateGeometrySet", Type.EmptyTypes)
+                                 ?.Invoke(cutArea, null);
+
+            if (set == null)
+            {
+                log("  [警告] 创建切削面积几何集失败");
+                return;
+            }
+
+            try
+            {
+                list.GetType().GetMethod("Append", new[] { set.GetType() })
+                    ?.Invoke(list, new[] { set });
+            }
+            catch (Exception ex)
+            {
+                log("  [提示] 追加几何集失败（继续）: " + ex.Message);
+            }
+
+            SelectionIntentRuleOptions opt = work.ScRuleFactory.CreateRuleOptions();
+            opt.SetSelectedFromInactive(false);
+
+            FaceDumbRule rule = work.ScRuleFactory.CreateRuleFaceDumb(faces.ToArray(), opt);
+            opt.Dispose();
+
+            object? collector = GetProp(set, "ScCollector");
+            collector?.GetType()
+                      .GetMethod("ReplaceRules", new[] { typeof(SelectionIntentRule[]), typeof(bool) })
+                      ?.Invoke(collector, new object[] { new SelectionIntentRule[] { rule }, false });
+
+            builder.GetType().GetMethod("Commit", Type.EmptyTypes)?.Invoke(builder, null);
+            builder.GetType().GetMethod("Destroy", Type.EmptyTypes)?.Invoke(builder, null);
+
+            log($"  已设置切削面积: {faces.Count} 个面");
+        }
+        catch (Exception ex)
+        {
+            log("  [警告] 设置切削面积失败: " + ex.Message);
+        }
+    }
+
     private static void ApplyFeedsAndDepth(CAMSetup setup, NXOpen.CAM.Operation op,
                                            ToolpathSettings st, Action<string> log)
     {
