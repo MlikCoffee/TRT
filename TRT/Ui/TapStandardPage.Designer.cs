@@ -20,7 +20,6 @@ namespace TRT
             this.components = new System.ComponentModel.Container();
             this.toolBar = new System.Windows.Forms.FlowLayoutPanel();
             this.btnAdd = new System.Windows.Forms.Button();
-            this.btnDelete = new System.Windows.Forms.Button();
             this.btnSave = new System.Windows.Forms.Button();
             this.btnReload = new System.Windows.Forms.Button();
             this.btnRestore = new System.Windows.Forms.Button();
@@ -41,7 +40,6 @@ namespace TRT
             // toolBar
             // 
             this.toolBar.Controls.Add(this.btnAdd);
-            this.toolBar.Controls.Add(this.btnDelete);
             this.toolBar.Controls.Add(this.btnSave);
             this.toolBar.Controls.Add(this.btnReload);
             this.toolBar.Controls.Add(this.btnRestore);
@@ -62,40 +60,31 @@ namespace TRT
             this.btnAdd.Text = "新增规格";
             this.btnAdd.UseVisualStyleBackColor = true;
             // 
-            // btnDelete
-            // 
-            this.btnDelete.Location = new System.Drawing.Point(115, 15);
-            this.btnDelete.Name = "btnDelete";
-            this.btnDelete.Size = new System.Drawing.Size(70, 32);
-            this.btnDelete.TabIndex = 1;
-            this.btnDelete.Text = "删除";
-            this.btnDelete.UseVisualStyleBackColor = true;
-            // 
             // btnSave
             // 
             this.btnSave.BackColor = System.Drawing.Color.FromArgb(((int)(((byte)(0)))), ((int)(((byte)(120)))), ((int)(((byte)(215)))));
             this.btnSave.ForeColor = System.Drawing.Color.White;
-            this.btnSave.Location = new System.Drawing.Point(191, 15);
+            this.btnSave.Location = new System.Drawing.Point(115, 15);
             this.btnSave.Name = "btnSave";
-            this.btnSave.Size = new System.Drawing.Size(120, 32);
+            this.btnSave.Size = new System.Drawing.Size(140, 32);
             this.btnSave.TabIndex = 2;
             this.btnSave.Text = "保存到数据库";
             this.btnSave.UseVisualStyleBackColor = false;
             // 
             // btnReload
             // 
-            this.btnReload.Location = new System.Drawing.Point(317, 15);
+            this.btnReload.Location = new System.Drawing.Point(261, 15);
             this.btnReload.Name = "btnReload";
-            this.btnReload.Size = new System.Drawing.Size(70, 32);
+            this.btnReload.Size = new System.Drawing.Size(80, 32);
             this.btnReload.TabIndex = 3;
             this.btnReload.Text = "重载";
             this.btnReload.UseVisualStyleBackColor = true;
             // 
             // btnRestore
             // 
-            this.btnRestore.Location = new System.Drawing.Point(393, 15);
+            this.btnRestore.Location = new System.Drawing.Point(347, 15);
             this.btnRestore.Name = "btnRestore";
-            this.btnRestore.Size = new System.Drawing.Size(120, 32);
+            this.btnRestore.Size = new System.Drawing.Size(140, 32);
             this.btnRestore.TabIndex = 4;
             this.btnRestore.Text = "恢复默认标准";
             this.btnRestore.UseVisualStyleBackColor = true;
@@ -217,7 +206,6 @@ namespace TRT
 
         private System.Windows.Forms.FlowLayoutPanel toolBar;
         private System.Windows.Forms.Button btnAdd;
-        private System.Windows.Forms.Button btnDelete;
         private System.Windows.Forms.Button btnSave;
         private System.Windows.Forms.Button btnReload;
         private System.Windows.Forms.Button btnRestore;

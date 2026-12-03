@@ -43,7 +43,6 @@ public sealed partial class TapStandardPage : UserControl
         btnSave.Tag = "primary";
 
         btnAdd.Click += (_, _) => AddRow();
-        btnDelete.Click += (_, _) => DeleteRow();
         btnSave.Click += (_, _) => SaveAll();
         btnReload.Click += (_, _) => Reload();
         btnRestore.Click += (_, _) => RestoreDefaults();
