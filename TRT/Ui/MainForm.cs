@@ -451,16 +451,25 @@ public sealed partial class MainForm : Form
 
         try
         {
-            await Task.Run(() =>
+          bool ok =  await Task.Run(() =>
             {
                 Part? work = session.Parts.Work;
-                if (work == null) { Log("[失败] NX 里没有打开的部件"); return; }
+                if (work == null) { Log("[失败] NX 里没有打开的部件"); return false; }
 
-                OpCreate.OnPart(session, work, typeName, subtypeName, st.OperationName,
+               return OpCreate.OnPart(session, work, typeName, subtypeName, st.OperationName,
                     st.ToolName, st, body, Log, false, false, faces);
             });
 
-            Log($"[完成] 工序 {st.OperationName} 已创建" +
+            if (!ok)
+            {
+                Log("[失败] 工序没有创建，已停止");
+                MessageBox.Show(
+                    $"工序没有创建成功。\n\n最常见原因：刀具⌈{st.ToolName}⌋在刀具库和NX里都找不到。\n\n"+
+                    "程序已停止，没有生成刀路。",
+                    "创建刀路失败", MessageBoxButtons.OK,MessageBoxIcon.Error);
+                    return;
+            }
+          Log($"[完成] 工序 {st.OperationName} 已创建" +
                 (faces != null && faces.Count > 0 ? $"（切削面积 {faces.Count} 个集）" : ""));
         }
         catch (Exception ex)
