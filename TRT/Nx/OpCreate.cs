@@ -25,6 +25,8 @@ internal static class OpCreate
                               Tag blankTag = default,
                               Tag checkTag = default)
     {
+        _sess = session;    // 后面所有方法统一用这个，别用静态 GetSession()
+
         CAMSetup? setup = part.CAMSetup;
         if (setup == null)
         {
@@ -326,7 +328,7 @@ internal static class OpCreate
             if (Convert.ToInt32(blankTag) != 0)
             {
                 TaggedObject? obj = null;
-                try { obj = NXOpen.Session.GetSession().GetObjectManager().GetTaggedObject(blankTag); }
+                try { obj = Sess.GetObjectManager().GetTaggedObject(blankTag); }
                 catch { }
 
                 DisplayableObject? target = obj == null ? null : ResolveDisplayable(obj, log);
@@ -374,7 +376,7 @@ internal static class OpCreate
                 return false;
             }
 
-            Part work = NXOpen.Session.GetSession().Parts.Work;
+            Part work = Sess.Parts.Work;
 
             var opt = work.ScRuleFactory.CreateRuleOptions();
             opt.SetSelectedFromInactive(false);
@@ -408,7 +410,7 @@ internal static class OpCreate
         try
         {
             TaggedObject? obj = null;
-            try { obj = NXOpen.Session.GetSession().GetObjectManager().GetTaggedObject(checkTag); }
+            try { obj = Sess.GetObjectManager().GetTaggedObject(checkTag); }
             catch { }
 
             if (obj == null) return;
@@ -574,8 +576,58 @@ internal static class OpCreate
             optProbe.Dispose();
             log("    [切削面积] 步骤6: ScRuleFactory 可用，继续");
 
+            // ★ 首选：AppendGeometrySet —— 和「部件几何」同一条路（已验证可用），
+            //   走这条就不碰 GeometrySetList / ScCollector / SelectionIntentRule，
+            //   也就不会触发 libuginit 加载失败。
+            try
+            {
+                int appended = 0;
+                var omA = Sess.GetObjectManager();
+
+                foreach (Tag[] group in faceSets)
+                {
+                    var objs = new List<DisplayableObject>();
+                    string resolveErr = "";
+                    foreach (Tag t in group)
+                    {
+                        try
+                        {
+                            object? o = omA.GetTaggedObject(t);
+                            if (o is DisplayableObject d) objs.Add(d);
+                            else if (o == null) resolveErr = "GetTaggedObject 返回 null";
+                            else resolveErr = "类型是 " + o.GetType().Name + "（不是 DisplayableObject）";
+                        }
+                        catch (Exception exr) { resolveErr = "解析异常: " + exr.Message; }
+                    }
+
+                    log($"    [切削面积] 集解析: {objs.Count}/{group.Length} 个对象" +
+                        (objs.Count > 0 ? $"，类型 {objs[0].GetType().Name}" : "") +
+                        (resolveErr.Length > 0 ? $"，问题: {resolveErr}" : ""));
+
+                    if (objs.Count == 0) continue;
+
+                    cutArea.GetType()
+                           .GetMethod("AppendGeometrySet",
+                                      new[] { typeof(NXOpen.CAM.GeometrySet), typeof(DisplayableObject[]) })
+                           ?.Invoke(cutArea, new object[] { null!, objs.ToArray() });
+
+                    appended += objs.Count;
+                    log($"    切削面积 集{appended}: {objs.Count} 个面");
+                }
+
+                builder.GetType().GetMethod("Commit", Type.EmptyTypes)?.Invoke(builder, null);
+                builder.GetType().GetMethod("Destroy", Type.EmptyTypes)?.Invoke(builder, null);
+
+                log($"  已设置切削面积: {appended} 个面（AppendGeometrySet 方式）");
+                return;
+            }
+            catch (Exception ex)
+            {
+                log("    [切削面积] AppendGeometrySet 方式失败，改用规则方式: " + ex.Message);
+            }
+
             log("    [切削面积] 步骤7: 取 ObjectManager");
-            var om = NXOpen.Session.GetSession().GetObjectManager();
+            var om = Sess.GetObjectManager();
             log("    [切削面积] 步骤8: ObjectManager 就绪");
             int setsDone = 0, facesDone = 0;
 
@@ -730,8 +782,8 @@ internal static class OpCreate
                 return area;
             }
 
-            Part work = NXOpen.Session.GetSession().Parts.Work;
-            var om = NXOpen.Session.GetSession().GetObjectManager();
+            Part work = Sess.Parts.Work;
+            var om = Sess.GetObjectManager();
 
             int setsDone = 0, facesDone = 0;
 
@@ -987,6 +1039,22 @@ internal static class OpCreate
         "仅底面" => "RangeBottom",
         _ => "Constant"
     };
+
+    /// <summary>
+    /// 当前正在使用的 NX 会话。
+    ///
+    /// 为什么不用 Sess：
+    ///   在 Remoting 服务端调用静态 GetSession() 后，再调 GetObjectManager() /
+    ///   Parts.Work 会报「无法加载 DLL libuginit」（实测 2026-12-03）。
+    ///   而 OnPart 传进来的 session 参数一直可用，所以统一走它。
+    /// </summary>
+    private static Session _sess = null!;
+
+    /// <summary>取当前会话（优先用 OnPart 传进来的那个）</summary>
+    private static Session Sess
+    {
+        get { return _sess; }
+    }
 
     private static object? GetProp(object o, string name)
     {
