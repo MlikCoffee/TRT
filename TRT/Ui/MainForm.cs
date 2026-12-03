@@ -170,6 +170,8 @@ public sealed partial class MainForm : Form
 
         SelectNavNode(NavKeyFor(key));
 
+        if (key == "opwin") OpenOperationWindow();
+
         if (key == "tools") _toolLibPage?.Reload();
         if (key == "toolpath" && _session != null) RefreshToolList();
     }
@@ -236,19 +238,62 @@ public sealed partial class MainForm : Form
     // ================= 工序创建窗口 =================
     private OperationWindow? _opWindow;
     private Tag _winBodyTag;
-    private int _winFaceCount;
-    private Tag[] _winFaceTags = Array.Empty<Tag>();
+
 
     private Control BuildOpWindowPage()
     {
-        var hub = new HubPage("工序创建", "独立窗口，按 NX 工序对话框的分类组织参数");
-        hub.AddCard("opwin", "创建工序", "主要 / 几何体 / 进给率和速度：部件与切削面积分别选择");
-        hub.CardOpened += (_, _) => OpenOperationWindow();
-        return hub;
+        var host = new Panel { Dock = DockStyle.Fill, BackColor = Theme.WindowBg };
+
+        var title = new Label
+        {
+            Text = "工序创建",
+            Font = new Font("Microsoft YaHei UI", 15F, FontStyle.Bold),
+            ForeColor = Theme.Text,
+            AutoSize = true,
+            Location = new System.Drawing.Point(24, 20)
+        };
+
+        var sub = new Label
+        {
+            Text = "独立窗口，按 NX 工序对话框的分类组织参数（主要 / 几何体 / 进给率和速度 …）",
+            Font = new Font("Microsoft YaHei UI", 9F),
+            ForeColor = Theme.TextMuted,
+            AutoSize = true,
+            Location = new System.Drawing.Point(26, 56)
+        };
+
+        var btn = new Button
+        {
+            Text = "打开工序创建窗口",
+            Size = new Size(220, 44),
+            Location = new System.Drawing.Point(28, 96),
+            Tag = "primary",
+            Font = new Font("Microsoft YaHei UI", 10F),
+            UseVisualStyleBackColor = true
+        };
+        btn.Click += (_, _) => OpenOperationWindow();
+
+        var tip = new Label
+        {
+            Text = "窗口里可以设置：工序类型、刀具、部件、切削面积（可多个集）、转速进给\r\n" +
+                   "点窗口右下角「创建刀路」就会在 NX 里建好工序并生成刀路。",
+            Font = new Font("Microsoft YaHei UI", 9F),
+            ForeColor = Theme.TextMuted,
+            AutoSize = true,
+            Location = new System.Drawing.Point(28, 156)
+        };
+
+        host.Controls.Add(title);
+        host.Controls.Add(sub);
+        host.Controls.Add(btn);
+        host.Controls.Add(tip);
+        return host;
     }
 
     private void OpenOperationWindow()
     {
+        Log("[入口] 点开创建工序窗口");
+
         if (_session == null) { Log("请先连接 NX。"); return; }
 
         if (_opWindow != null && !_opWindow.IsDisposed)
@@ -258,8 +303,6 @@ public sealed partial class MainForm : Form
         }
 
         _winBodyTag = _selectedBodyTag;
-        _winFaceCount = 0;
-        _winFaceTags = Array.Empty<Tag>();
 
         var w = new OperationWindow();
         _opWindow = w;
@@ -271,13 +314,14 @@ public sealed partial class MainForm : Form
 
         w.BodySelectRequested += async (_, _) => await PickForOpWindow(true);
         w.FacesSelectRequested += async (_, _) => await PickForOpWindow(false);
-        w.ApplyRequested += async (_, _) => await CreateFromOpWindow(w.LastSettings);
+        w.ApplyRequested += async (_, _) => await CreateFromOpWindow(w.LastSettings, w.LastCutSets);
 
         w.FormClosed += async (_, _) =>
         {
             ToolpathSettings? st = w.LastSettings;
+            List<Tag[]> sets = w.LastCutSets;
             if (w.DialogResult == DialogResult.OK && st != null)
-                await CreateFromOpWindow(st);
+                await CreateFromOpWindow(st, sets);
 
             _opWindow = null;
         };
@@ -348,10 +392,8 @@ public sealed partial class MainForm : Form
             }
             else
             {
-                _winFaceCount = picked.Length;
-                _winFaceTags = picked.Select(o => o.Tag).ToArray();
-                _opWindow?.SetAreaText($"{picked.Length} 个面");
-                Log($"已选择切削面积: {picked.Length} 个面");
+                _opWindow?.AddCutSet(picked.Select(o => o.Tag).ToArray());
+                Log($"已添加切削面积集: {picked.Length} 个面");
             }
         }
         catch (Exception ex)
@@ -367,7 +409,7 @@ public sealed partial class MainForm : Form
     }
 
     /// <summary>用工序窗口的参数真正创建工序</summary>
-    private async Task CreateFromOpWindow(ToolpathSettings? st)
+    private async Task CreateFromOpWindow(ToolpathSettings? st, List<Tag[]>? cutSets)
     {
         if (st == null) return;
         if (_session == null) { Log("请先连接 NX。"); return; }
@@ -380,7 +422,7 @@ public sealed partial class MainForm : Form
 
         NXOpen.Session session = _session;
         Tag body = _winBodyTag;
-        Tag[] faces = _winFaceTags;
+        List<Tag[]>? faces = cutSets;
 
         try
         {
@@ -394,7 +436,7 @@ public sealed partial class MainForm : Form
             });
 
             Log($"[完成] 工序 {st.OperationName} 已创建" +
-                (faces.Length > 0 ? $"（切削区域 {faces.Length} 个面）" : ""));
+                (faces != null && faces.Count > 0 ? $"（切削面积 {faces.Count} 个集）" : ""));
         }
         catch (Exception ex)
         {

@@ -25,10 +25,13 @@ public sealed class OperationWindow : Form
     private TextBox _txtName = null!;
     private ComboBox _cmbType = null!, _cmbTool = null!, _cmbPattern = null!, _cmbStepType = null!;
     private NumericUpDown _numStep = null!, _numDepth = null!, _numRpm = null!, _numFeed = null!;
-    private Label _lblBody = null!, _lblArea = null!;
+    private Label _lblBody = null!;
+    private DataGridView _gridSets = null!;
+
+    /// <summary>切削面积的所有「集」，每个元素是一组面的 Tag</summary>
+    private readonly List<NXOpen.Tag[]> _cutSets = new();
 
     private string _bodyText = "";
-    private string _areaText = "";
 
     /// <summary>请求在 NX 里选择部件</summary>
     public event EventHandler? BodySelectRequested;
@@ -70,7 +73,7 @@ public sealed class OperationWindow : Form
 
         // 底部
         var bottom = new Panel { Dock = DockStyle.Bottom, Height = 56, BackColor = Theme.WindowBg, Padding = new Padding(0, 8, 12, 8) };
-        var btnOk = new Button { Text = "确定", Size = new Size(92, 34), Location = new Point(700, 11), Tag = "primary", UseVisualStyleBackColor = true };
+        var btnOk = new Button { Text = "创建刀路", Size = new Size(104, 34), Location = new Point(688, 11), Tag = "primary", UseVisualStyleBackColor = true };
         var btnApply = new Button { Text = "应用", Size = new Size(92, 34), Location = new Point(798, 11), UseVisualStyleBackColor = true };
         var btnCancel = new Button { Text = "取消", Size = new Size(92, 34), Location = new Point(896, 11), UseVisualStyleBackColor = true };
         btnOk.Anchor = btnApply.Anchor = btnCancel.Anchor = AnchorStyles.Top | AnchorStyles.Right;
@@ -98,12 +101,14 @@ public sealed class OperationWindow : Form
         btnOk.Click += (_, _) =>
         {
             LastSettings = GetSettings();     // 先取值：Close() 之后控件就销毁了
+            LastCutSets = new List<NXOpen.Tag[]>(_cutSets);
             DialogResult = DialogResult.OK;
             Close();
         };
         btnApply.Click += (_, _) =>
         {
             LastSettings = GetSettings();
+            LastCutSets = new List<NXOpen.Tag[]>(_cutSets);
             ApplyRequested?.Invoke(this, EventArgs.Empty);
         };
         btnCancel.Click += (_, _) => { DialogResult = DialogResult.Cancel; Close(); };
@@ -233,52 +238,68 @@ public sealed class OperationWindow : Form
     {
         var page = new Panel { BackColor = Theme.WindowBg };
 
-        var g = Group("几何体", 0, 0, 760, 300, out int t);
-        string[] names = { "部件", "切削面积" };
-        string[] vals = { "未选择", "未选择" };
-        int y = t;
+        var g = Group("几何体", 0, 0, 760, 430, out int t);
 
-        for (int i = 0; i < names.Length; i++)
+        // ---- 部件 ----
+        _lblBody = new Label
         {
-            var lb = RowLabel(names[i], 12, y);
+            Text = "未选择",
+            Location = new Point(150, t + 4),
+            Size = new Size(430, 26),
+            BorderStyle = BorderStyle.FixedSingle,
+            BackColor = Color.White,
+            ForeColor = Theme.TextMuted,
+            TextAlign = ContentAlignment.MiddleLeft,
+            Padding = new Padding(6, 0, 0, 0)
+        };
 
-            var box = new Label
-            {
-                Text = vals[i],
-                Location = new Point(150, y + 4),
-                Size = new Size(430, 26),
-                BorderStyle = BorderStyle.FixedSingle,
-                BackColor = Color.White,
-                ForeColor = Theme.TextMuted,
-                TextAlign = ContentAlignment.MiddleLeft,
-                Padding = new Padding(6, 0, 0, 0)
-            };
+        var btnBody = new Button { Text = "选择", Location = new Point(590, t + 2), Size = new Size(80, 30), UseVisualStyleBackColor = true };
+        btnBody.Click += (_, _) => BodySelectRequested?.Invoke(this, EventArgs.Empty);
 
-            var btn = new Button { Text = "选择", Location = new Point(590, y + 2), Size = new Size(80, 30), UseVisualStyleBackColor = true };
+        g.Controls.Add(RowLabel("部件", 12, t));
+        g.Controls.Add(_lblBody);
+        g.Controls.Add(btnBody);
 
-            if (i == 0)
-            {
-                _lblBody = box;
-                btn.Click += (_, _) => BodySelectRequested?.Invoke(this, EventArgs.Empty);
-            }
-            else
-            {
-                _lblArea = box;
-                btn.Click += (_, _) => FacesSelectRequested?.Invoke(this, EventArgs.Empty);
-            }
+        // ---- 切削面积（集列表）----
+        int y = t + 48;
+        g.Controls.Add(RowLabel("切削面积", 12, y));
 
-            g.Controls.Add(lb);
-            g.Controls.Add(box);
-            g.Controls.Add(btn);
-            y += 46;
-        }
+        _gridSets = new DataGridView
+        {
+            Location = new Point(150, y),
+            Size = new Size(430, 150),
+            AllowUserToAddRows = false,
+            AllowUserToDeleteRows = false,
+            RowHeadersVisible = false,
+            ReadOnly = true,
+            MultiSelect = false,
+            SelectionMode = DataGridViewSelectionMode.FullRowSelect,
+            BackgroundColor = Color.White,
+            BorderStyle = BorderStyle.FixedSingle,
+            AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill,
+            ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing
+        };
+        _gridSets.Columns.Add("cSet", "集");
+        _gridSets.Columns.Add("cCount", "项数");
+        _gridSets.Columns[0].FillWeight = 40;
+        _gridSets.Columns[1].FillWeight = 60;
+        g.Controls.Add(_gridSets);
+
+        var btnAdd = new Button { Text = "添加集", Location = new Point(590, y), Size = new Size(80, 30), UseVisualStyleBackColor = true };
+        btnAdd.Click += (_, _) => FacesSelectRequested?.Invoke(this, EventArgs.Empty);
+
+        var btnDel = new Button { Text = "删除集", Location = new Point(590, y + 36), Size = new Size(80, 30), UseVisualStyleBackColor = true };
+        btnDel.Click += (_, _) => RemoveSelectedSet();
+
+        g.Controls.Add(btnAdd);
+        g.Controls.Add(btnDel);
 
         var tip = new Label
         {
             Text = "部件：赋给 WORKPIECE，只能选实体\r\n" +
-                   "切削面积：可选多个面，对应 NX 工序里的「切削面积」（CutAreaGeometry）",
+                   "切削面积：每个「集」是一组面，对应 NX 工序里的切削面积列表",
             AutoSize = true,
-            Location = new Point(12, y + 6),
+            Location = new Point(12, y + 176),
             ForeColor = Theme.TextMuted
         };
         g.Controls.Add(tip);
@@ -286,6 +307,38 @@ public sealed class OperationWindow : Form
         page.Controls.Add(g);
         return page;
     }
+
+    /// <summary>添加一个集（由 MainForm 选完面后调用）</summary>
+    public void AddCutSet(NXOpen.Tag[] faces)
+    {
+        if (faces == null || faces.Length == 0) return;
+
+        _cutSets.Add(faces);
+        RefreshSets();
+    }
+
+    private void RemoveSelectedSet()
+    {
+        if (_gridSets.CurrentRow == null) return;
+
+        int i = _gridSets.CurrentRow.Index;
+        if (i < 0 || i >= _cutSets.Count) return;
+
+        _cutSets.RemoveAt(i);
+        RefreshSets();
+    }
+
+    private void RefreshSets()
+    {
+        if (_gridSets == null) return;
+
+        _gridSets.Rows.Clear();
+        for (int i = 0; i < _cutSets.Count; i++)
+            _gridSets.Rows.Add($"{i + 1}", _cutSets[i].Length);
+    }
+
+    /// <summary>切削面积的所有集（窗口关闭后仍可用）</summary>
+    public List<NXOpen.Tag[]> LastCutSets { get; private set; } = new();
 
     private Panel BuildFeedPage()
     {
@@ -342,15 +395,7 @@ public sealed class OperationWindow : Form
         _lblBody.ForeColor = t == "未选择" ? Theme.TextMuted : Theme.Text;
     }
 
-    public void SetAreaText(string t)
-    {
-        _areaText = t;
-        _lblArea.Text = t;
-        _lblArea.ForeColor = t == "未选择" ? Theme.TextMuted : Theme.Text;
-    }
-
     public string BodyText => _bodyText;
-    public string AreaText => _areaText;
 
     /// <summary>点确定/应用时抓下来的参数（窗口关闭后仍可用）</summary>
     public ToolpathSettings? LastSettings { get; private set; }
@@ -364,7 +409,7 @@ public sealed class OperationWindow : Form
             OperationType = _cmbType.SelectedItem?.ToString() ?? "平面铣",
             ToolName = SelectedToolName,
             BodyName = _bodyText,
-            FaceNames = _areaText,
+            FaceNames = $"{_cutSets.Count} 个集",
             CutPattern = _cmbPattern.SelectedItem?.ToString() ?? "跟随部件",
             StepoverType = _cmbStepType.SelectedItem?.ToString() ?? "恒定",
             Stepover = _numStep.Value,
