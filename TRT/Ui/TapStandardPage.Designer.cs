@@ -30,6 +30,7 @@ namespace TRT
             this.colName = new System.Windows.Forms.DataGridViewTextBoxColumn();
             this.colNominalDia = new System.Windows.Forms.DataGridViewTextBoxColumn();
             this.colPitch = new System.Windows.Forms.DataGridViewTextBoxColumn();
+            this.colPilotDia = new System.Windows.Forms.DataGridViewTextBoxColumn();
             this.colNote = new System.Windows.Forms.DataGridViewTextBoxColumn();
             this.statusLabel = new System.Windows.Forms.Label();
             this.toolBar.SuspendLayout();
@@ -132,6 +133,7 @@ namespace TRT
             this.colName,
             this.colNominalDia,
             this.colPitch,
+            this.colPilotDia,
             this.colNote});
             this.dgvItems.Dock = System.Windows.Forms.DockStyle.Fill;
             this.dgvItems.EditMode = System.Windows.Forms.DataGridViewEditMode.EditOnEnter;
@@ -166,6 +168,14 @@ namespace TRT
             this.colPitch.Name = "colPitch";
             this.colPitch.SortMode = System.Windows.Forms.DataGridViewColumnSortMode.NotSortable;
             this.colPitch.Width = 90;
+            // 
+            // colPilotDia
+            // 
+            this.colPilotDia.DataPropertyName = "PilotDia";
+            this.colPilotDia.HeaderText = "底孔";
+            this.colPilotDia.Name = "colPilotDia";
+            this.colPilotDia.SortMode = System.Windows.Forms.DataGridViewColumnSortMode.NotSortable;
+            this.colPilotDia.Width = 90;
             // 
             // colNote
             // 
@@ -217,6 +227,7 @@ namespace TRT
         private System.Windows.Forms.DataGridViewTextBoxColumn colName;
         private System.Windows.Forms.DataGridViewTextBoxColumn colNominalDia;
         private System.Windows.Forms.DataGridViewTextBoxColumn colPitch;
+        private System.Windows.Forms.DataGridViewTextBoxColumn colPilotDia;
         private System.Windows.Forms.DataGridViewTextBoxColumn colNote;
         private System.Windows.Forms.Label statusLabel;
     }

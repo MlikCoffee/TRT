@@ -53,6 +53,7 @@ internal static class ToolDb
             // 2) 建表（全新库）+ 迁移（老库补列）
             bool tableExisted;
             bool tapExisted;
+            bool tapParamExisted;
 
             using (var conn = new SqlConnection(AppConn))
             {
@@ -166,6 +167,39 @@ IF COL_LENGTH('dbo.TapStandards','Standard') IS NOT NULL
 
             // 首次建丝锥标准表：灌入公制粗牙默认数据
             if (!tapExisted) SaveTapStandards(TapStandardLibrary.Defaults());
+
+            // ---- 丝锥切削参数表 ----
+            using (var conn2 = new SqlConnection(AppConn))
+            {
+                conn2.Open();
+                tapParamExisted = TableExists(conn2, "TapParams");
+
+                using (var cmd = conn2.CreateCommand())
+                {
+                    cmd.CommandText = @"
+IF OBJECT_ID(N'dbo.TapParams', N'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.TapParams
+    (
+        Id        INT IDENTITY(1,1) NOT NULL CONSTRAINT PK_TapParams PRIMARY KEY,
+        Material  NVARCHAR(32)  NOT NULL,
+        Hardness  NVARCHAR(16)  NULL,
+        ToolType  NVARCHAR(16)  NOT NULL CONSTRAINT DF_TapParams_Typ DEFAULT N'',
+        SizeRange NVARCHAR(16)  NOT NULL CONSTRAINT DF_TapParams_Rng DEFAULT N'',
+        RpmLow    INT           NOT NULL CONSTRAINT DF_TapParams_RL  DEFAULT 0,
+        RpmHigh   INT           NOT NULL CONSTRAINT DF_TapParams_RH  DEFAULT 0,
+        FeedLow   FLOAT         NOT NULL CONSTRAINT DF_TapParams_FL  DEFAULT 0,
+        FeedHigh  FLOAT         NOT NULL CONSTRAINT DF_TapParams_FH  DEFAULT 0,
+        Note      NVARCHAR(128) NULL
+    );
+
+    CREATE UNIQUE INDEX UX_TapParams_Key ON dbo.TapParams(Material, ToolType, SizeRange);
+END";
+                    cmd.ExecuteNonQuery();
+                }
+            }
+
+            if (!tapParamExisted) SaveTapParams(TapParamLibrary.Defaults());
 
             // ★ 只在「首次建表」时灌默认刀具。
             //   不能用「表为空」来判断——用户可能故意把刀具库清空，
@@ -601,7 +635,7 @@ VALUES (@no, @name, @cap, @note);";
                 using (var cmd = conn.CreateCommand())
                 {
                     cmd.CommandText = @"
-SELECT Name, NominalDia, Pitch, Standard, Category, Note
+SELECT Name, NominalDia, Pitch, Standard, Category, Note, PilotDia
 FROM dbo.TapStandards
 ORDER BY Standard, Category, NominalDia, Pitch;";
                     using (var r = cmd.ExecuteReader())
@@ -615,7 +649,8 @@ ORDER BY Standard, Category, NominalDia, Pitch;";
                                 Pitch = Num(r, 2) ?? 0,
                                 Standard = Str(r, 3),
                                 Category = Str(r, 4),
-                                Note = Str(r, 5)
+                                Note = Str(r, 5),
+                                PilotDia = Num(r, 6)
                             });
                         }
                     }
@@ -648,14 +683,15 @@ ORDER BY Standard, Category, NominalDia, Pitch;";
                         {
                             ins.Transaction = tran;
                             ins.CommandText = @"
-INSERT INTO dbo.TapStandards (Name, NominalDia, Pitch, Standard, Category, Note)
-VALUES (@n, @dia, @p, @std, @cat, @note);";
+INSERT INTO dbo.TapStandards (Name, NominalDia, Pitch, Standard, Category, Note, PilotDia)
+VALUES (@n, @dia, @p, @std, @cat, @note, @pilot);";
                             ins.Parameters.Add("@n", SqlDbType.NVarChar, 32).Value = t.Name ?? "";
                             ins.Parameters.Add("@dia", SqlDbType.Float).Value = t.NominalDia;
                             ins.Parameters.Add("@p", SqlDbType.Float).Value = t.Pitch;
                             ins.Parameters.Add("@std", SqlDbType.NVarChar, 16).Value = Db(t.Standard);
                             ins.Parameters.Add("@cat", SqlDbType.NVarChar, 16).Value = Db(t.Category);
                             ins.Parameters.Add("@note", SqlDbType.NVarChar, 128).Value = Db(t.Note);
+                            ins.Parameters.Add("@pilot", SqlDbType.Float).Value = Db(t.PilotDia);
                             ins.ExecuteNonQuery();
                         }
                     }
@@ -697,5 +733,143 @@ ORDER BY CASE WHEN Standard = N'公制' THEN 0 ELSE 1 END,
             }
         }
         catch { return 0; }
+    }
+
+    // ==================================================================
+    // 丝锥切削参数（材料 + 类型 + 规格段 → 转速/进给）
+    // ==================================================================
+    public static List<TapParamDef> LoadTapParams()
+    {
+        var list = new List<TapParamDef>();
+        try
+        {
+            using (var conn = new SqlConnection(AppConn))
+            {
+                conn.Open();
+                using (var cmd = conn.CreateCommand())
+                {
+                    cmd.CommandText = @"
+SELECT Material, Hardness, ToolType, SizeRange, RpmLow, RpmHigh, FeedLow, FeedHigh, Note
+FROM dbo.TapParams
+ORDER BY Material, ToolType, SizeRange;";
+                    using (var r = cmd.ExecuteReader())
+                    {
+                        while (r.Read())
+                        {
+                            list.Add(new TapParamDef
+                            {
+                                Material = Str(r, 0),
+                                Hardness = Str(r, 1),
+                                ToolType = Str(r, 2),
+                                SizeRange = Str(r, 3),
+                                RpmLow = r.IsDBNull(4) ? 0 : r.GetInt32(4),
+                                RpmHigh = r.IsDBNull(5) ? 0 : r.GetInt32(5),
+                                FeedLow = Num(r, 6) ?? 0,
+                                FeedHigh = Num(r, 7) ?? 0,
+                                Note = Str(r, 8)
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        catch (Exception ex) { LastError = ex.Message; }
+        return list;
+    }
+
+    public static bool SaveTapParams(IEnumerable<TapParamDef> items)
+    {
+        try
+        {
+            using (var conn = new SqlConnection(AppConn))
+            {
+                conn.Open();
+                using (var tran = conn.BeginTransaction())
+                {
+                    using (var del = conn.CreateCommand())
+                    {
+                        del.Transaction = tran;
+                        del.CommandText = "DELETE FROM dbo.TapParams;";
+                        del.ExecuteNonQuery();
+                    }
+
+                    foreach (TapParamDef t in items)
+                    {
+                        using (var ins = conn.CreateCommand())
+                        {
+                            ins.Transaction = tran;
+                            ins.CommandText = @"
+INSERT INTO dbo.TapParams
+    (Material, Hardness, ToolType, SizeRange, RpmLow, RpmHigh, FeedLow, FeedHigh, Note)
+VALUES (@mat, @hard, @typ, @rng, @rl, @rh, @fl, @fh, @note);";
+                            ins.Parameters.Add("@mat", SqlDbType.NVarChar, 32).Value = t.Material ?? "";
+                            ins.Parameters.Add("@hard", SqlDbType.NVarChar, 16).Value = Db(t.Hardness);
+                            ins.Parameters.Add("@typ", SqlDbType.NVarChar, 16).Value = t.ToolType ?? "";
+                            ins.Parameters.Add("@rng", SqlDbType.NVarChar, 16).Value = t.SizeRange ?? "";
+                            ins.Parameters.Add("@rl", SqlDbType.Int).Value = t.RpmLow;
+                            ins.Parameters.Add("@rh", SqlDbType.Int).Value = t.RpmHigh;
+                            ins.Parameters.Add("@fl", SqlDbType.Float).Value = t.FeedLow;
+                            ins.Parameters.Add("@fh", SqlDbType.Float).Value = t.FeedHigh;
+                            ins.Parameters.Add("@note", SqlDbType.NVarChar, 128).Value = Db(t.Note);
+                            ins.ExecuteNonQuery();
+                        }
+                    }
+
+                    tran.Commit();
+                }
+            }
+            LastError = "";
+            return true;
+        }
+        catch (Exception ex) { LastError = ex.Message; return false; }
+    }
+
+    /// <summary>
+    /// 按「材料 + 公称直径 + 丝锥类型」查推荐切削参数。
+    /// 材料做包含匹配（如「钢」能匹配「中碳钢（45#）」），匹配不到就用中碳钢兜底。
+    /// 查不到返回 null。
+    /// </summary>
+    public static TapParamDef? FindTapParam(string material, double dia, string toolType)
+    {
+        List<TapParamDef> all = LoadTapParams();
+        if (all.Count == 0) return null;
+
+        // 1. 先筛材料
+        IEnumerable<TapParamDef> byMat = all;
+        if (!string.IsNullOrWhiteSpace(material))
+            byMat = all.Where(p => p.Material.Contains(material));
+
+        if (!byMat.Any())
+            byMat = all.Where(p => p.Material.Contains("中碳钢"));
+        if (!byMat.Any())
+            byMat = all;
+
+        // 2. 再筛直径落在规格段内
+        var byDia = byMat.Where(p => InRange(p.SizeRange, dia)).ToList();
+        if (byDia.Count == 0) byDia = byMat.ToList();
+
+        // 3. 类型优先（硬质合金 / 高速钢）
+        if (!string.IsNullOrWhiteSpace(toolType))
+        {
+            var byTyp = byDia.Where(p => p.ToolType.Contains(toolType)).ToList();
+            if (byTyp.Count > 0) byDia = byTyp;
+        }
+
+        return byDia.FirstOrDefault();
+    }
+
+    /// <summary>判断直径是否落在 "M3-M6" 这样的规格段里</summary>
+    private static bool InRange(string sizeRange, double dia)
+    {
+        if (string.IsNullOrWhiteSpace(sizeRange)) return false;
+
+        string s = sizeRange.Replace("M", "").Replace(" ", "");
+        string[] parts = s.Split('-');
+        if (parts.Length != 2) return false;
+
+        if (!double.TryParse(parts[0], out double lo)) return false;
+        if (!double.TryParse(parts[1], out double hi)) return false;
+
+        return dia >= lo - 0.001 && dia <= hi + 0.001;
     }
 }

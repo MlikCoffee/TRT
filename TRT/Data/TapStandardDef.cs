@@ -13,6 +13,7 @@ public class TapStandardDef : INotifyPropertyChanged
     private string _name = "";
     private double _nominalDia = 6;
     private double _pitch = 1.0;
+    private double? _pilotDia;
     private string _standard = "公制";
     private string _category = "粗牙";
     private string _note = "";
@@ -43,6 +44,13 @@ public class TapStandardDef : INotifyPropertyChanged
     {
         get => _pitch;
         set { _pitch = value; OnChanged(nameof(Pitch)); }
+    }
+
+    /// <summary>底孔直径 mm（攻丝前钻孔用）</summary>
+    public double? PilotDia
+    {
+        get => _pilotDia;
+        set { _pilotDia = value; OnChanged(nameof(PilotDia)); }
     }
 
     /// <summary>牙型类别：粗牙 / 细牙 / 管螺纹（第二级筛选）</summary>

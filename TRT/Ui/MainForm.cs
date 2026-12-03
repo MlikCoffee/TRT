@@ -25,6 +25,7 @@ public sealed partial class MainForm : Form
     private ToolLibraryPage? _toolLibPage;
     private PocketPage? _pocketPage;
     private TapStandardPage? _tapStdPage;
+    private TapParamPage? _tapParamPage;
     private List<string> _partTools = new();
 
     private NXOpen.Session? _session;
@@ -103,6 +104,7 @@ public sealed partial class MainForm : Form
         future.Nodes.Add(MakeNode("刀具库", "tools"));
         future.Nodes.Add(MakeNode("刀槽库", "pockets"));
         future.Nodes.Add(MakeNode("丝锥标准", "tapstd"));
+        future.Nodes.Add(MakeNode("丝锥切削参数", "tapparam"));
         future.Nodes.Add(MakeNode("切削参数", "cutparam"));
         future.Nodes.Add(MakeNode("后处理输出", "post"));
         root.Nodes.Add(future);
@@ -173,6 +175,7 @@ public sealed partial class MainForm : Form
         else if (key == "tools") page = BuildToolLibPage();
         else if (key == "pockets") page = BuildPocketPage();
         else if (key == "tapstd") page = BuildTapStdPage();
+        else if (key == "tapparam") page = BuildTapParamPage();
         else page = BuildPlaceholderPage(key);
 
         // 页面一律填满内容区：
@@ -214,6 +217,12 @@ public sealed partial class MainForm : Form
     {
         _tapStdPage = new TapStandardPage { Dock = DockStyle.Fill };
         return _tapStdPage;
+    }
+
+    private Control BuildTapParamPage()
+    {
+        _tapParamPage = new TapParamPage { Dock = DockStyle.Fill };
+        return _tapParamPage;
     }
 
     private Control BuildPlaceholderPage(string key)    {
