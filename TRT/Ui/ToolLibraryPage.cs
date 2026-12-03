@@ -17,6 +17,9 @@ public sealed partial class ToolLibraryPage : UserControl
     /// <summary>用户在界面上删掉的行（记录 Id，保存时精确删除）</summary>
     private readonly List<int> _deletedIds = new();
 
+    /// <summary>是否有未保存的修改（关闭窗口时用）</summary>
+    public bool IsDirty { get; private set; }
+
     /// <summary>请求从 NX 部件导入刀具（由主窗口处理）</summary>
     public event EventHandler? ImportRequested;
 
@@ -48,6 +51,7 @@ public sealed partial class ToolLibraryPage : UserControl
 
     private void MarkDirty()
     {
+        IsDirty = true;
         statusLabel.ForeColor = Color.DarkOrange;
         statusLabel.Text = $"共 {_items.Count} 把刀具　⚠ 有未保存的修改，请点「保存到数据库」";
     }
@@ -88,6 +92,8 @@ public sealed partial class ToolLibraryPage : UserControl
         _items.ResetBindings();
 
         _deletedIds.Clear();   // 重新载入后，之前的删除记录作废
+
+        IsDirty = false;
 
         statusLabel.Text = $"共 {_items.Count} 把刀具    数据库: {ToolDb.DatabaseName} ({ToolDb.InstanceName})";
     }
@@ -148,6 +154,7 @@ public sealed partial class ToolLibraryPage : UserControl
         if (ok)
         {
             _deletedIds.Clear();   // 保存成功后清空删除记录
+            IsDirty = false;
             statusLabel.ForeColor = Color.SeaGreen;
             statusLabel.Text = $"✔ 已保存 {_items.Count} 把刀具到数据库 {ToolDb.DatabaseName}";
             MessageBox.Show($"已保存 {_items.Count} 把刀具。", "保存成功",

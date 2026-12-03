@@ -16,6 +16,9 @@ public sealed partial class PocketPage : UserControl
 {
     private readonly BindingList<PocketDef> _items = new();
 
+    /// <summary>是否有未保存的修改（关闭窗口时用）</summary>
+    public bool IsDirty { get; private set; }
+
     public PocketPage()
     {
         InitializeComponent();
@@ -36,6 +39,7 @@ public sealed partial class PocketPage : UserControl
 
     private void MarkDirty()
     {
+        IsDirty = true;
         statusLabel.ForeColor = Color.DarkOrange;
         statusLabel.Text = $"共 {_items.Count} 个刀槽　⚠ 有未保存的修改，请点「保存到数据库」";
     }
@@ -59,6 +63,7 @@ public sealed partial class PocketPage : UserControl
 
         statusLabel.ForeColor = Color.DimGray;
         statusLabel.Text = $"共 {_items.Count} 个刀槽    数据库: {ToolDb.DatabaseName}";
+        IsDirty = false;
     }
 
     private void AddRow()
@@ -127,6 +132,7 @@ public sealed partial class PocketPage : UserControl
 
         if (ok)
         {
+            IsDirty = false;
             statusLabel.ForeColor = Color.SeaGreen;
             statusLabel.Text = $"✔ 已保存 {_items.Count} 个刀槽";
         }

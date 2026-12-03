@@ -19,11 +19,7 @@ namespace TRT
         {
             this.components = new System.ComponentModel.Container();
             this.toolBar = new System.Windows.Forms.FlowLayoutPanel();
-            this.btnAdd = new System.Windows.Forms.Button();
-            this.btnDelete = new System.Windows.Forms.Button();
-            this.btnSave = new System.Windows.Forms.Button();
             this.btnReload = new System.Windows.Forms.Button();
-            this.btnRestore = new System.Windows.Forms.Button();
             this.dgvItems = new System.Windows.Forms.DataGridView();
             this.colMaterial = new System.Windows.Forms.DataGridViewTextBoxColumn();
             this.colHardness = new System.Windows.Forms.DataGridViewTextBoxColumn();
@@ -41,11 +37,7 @@ namespace TRT
             // 
             // toolBar
             // 
-            this.toolBar.Controls.Add(this.btnAdd);
-            this.toolBar.Controls.Add(this.btnDelete);
-            this.toolBar.Controls.Add(this.btnSave);
             this.toolBar.Controls.Add(this.btnReload);
-            this.toolBar.Controls.Add(this.btnRestore);
             this.toolBar.Dock = System.Windows.Forms.DockStyle.Top;
             this.toolBar.Location = new System.Drawing.Point(0, 0);
             this.toolBar.Name = "toolBar";
@@ -53,35 +45,6 @@ namespace TRT
             this.toolBar.Size = new System.Drawing.Size(1100, 56);
             this.toolBar.TabIndex = 0;
             this.toolBar.WrapContents = false;
-            // 
-            // btnAdd
-            // 
-            this.btnAdd.Location = new System.Drawing.Point(13, 15);
-            this.btnAdd.Name = "btnAdd";
-            this.btnAdd.Size = new System.Drawing.Size(96, 32);
-            this.btnAdd.TabIndex = 0;
-            this.btnAdd.Text = "新增参数";
-            this.btnAdd.UseVisualStyleBackColor = true;
-            // 
-            // btnDelete
-            // 
-            this.btnDelete.Location = new System.Drawing.Point(115, 15);
-            this.btnDelete.Name = "btnDelete";
-            this.btnDelete.Size = new System.Drawing.Size(70, 32);
-            this.btnDelete.TabIndex = 1;
-            this.btnDelete.Text = "删除";
-            this.btnDelete.UseVisualStyleBackColor = true;
-            // 
-            // btnSave
-            // 
-            this.btnSave.BackColor = System.Drawing.Color.FromArgb(((int)(((byte)(0)))), ((int)(((byte)(120)))), ((int)(((byte)(215)))));
-            this.btnSave.ForeColor = System.Drawing.Color.White;
-            this.btnSave.Location = new System.Drawing.Point(191, 15);
-            this.btnSave.Name = "btnSave";
-            this.btnSave.Size = new System.Drawing.Size(120, 32);
-            this.btnSave.TabIndex = 2;
-            this.btnSave.Text = "保存到数据库";
-            this.btnSave.UseVisualStyleBackColor = false;
             // 
             // btnReload
             // 
@@ -91,15 +54,6 @@ namespace TRT
             this.btnReload.TabIndex = 3;
             this.btnReload.Text = "重载";
             this.btnReload.UseVisualStyleBackColor = true;
-            // 
-            // btnRestore
-            // 
-            this.btnRestore.Location = new System.Drawing.Point(393, 15);
-            this.btnRestore.Name = "btnRestore";
-            this.btnRestore.Size = new System.Drawing.Size(120, 32);
-            this.btnRestore.TabIndex = 4;
-            this.btnRestore.Text = "恢复默认数据";
-            this.btnRestore.UseVisualStyleBackColor = true;
             // 
             // dgvItems
             // 
@@ -121,7 +75,8 @@ namespace TRT
             this.dgvItems.Dock = System.Windows.Forms.DockStyle.Fill;
             this.dgvItems.EditMode = System.Windows.Forms.DataGridViewEditMode.EditOnEnter;
             this.dgvItems.Location = new System.Drawing.Point(0, 56);
-            this.dgvItems.MultiSelect = true;
+            this.dgvItems.MultiSelect = true;
+            this.dgvItems.ReadOnly = true;
             this.dgvItems.Name = "dgvItems";
             this.dgvItems.RowHeadersVisible = false;
             this.dgvItems.SelectionMode = System.Windows.Forms.DataGridViewSelectionMode.FullRowSelect;
@@ -229,11 +184,7 @@ namespace TRT
         #endregion
 
         private System.Windows.Forms.FlowLayoutPanel toolBar;
-        private System.Windows.Forms.Button btnAdd;
-        private System.Windows.Forms.Button btnDelete;
-        private System.Windows.Forms.Button btnSave;
         private System.Windows.Forms.Button btnReload;
-        private System.Windows.Forms.Button btnRestore;
         private System.Windows.Forms.DataGridView dgvItems;
         private System.Windows.Forms.DataGridViewTextBoxColumn colMaterial;
         private System.Windows.Forms.DataGridViewTextBoxColumn colHardness;

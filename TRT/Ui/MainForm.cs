@@ -26,6 +26,9 @@ public sealed partial class MainForm : Form
     private PocketPage? _pocketPage;
     private TapStandardPage? _tapStdPage;
     private TapParamPage? _tapParamPage;
+
+    /// <summary>已打开的独立窗口（key → 窗口），用于防止重复打开</summary>
+    private readonly Dictionary<string, PageWindow> _windows = new();
     private List<string> _partTools = new();
 
     private NXOpen.Session? _session;
@@ -52,7 +55,6 @@ public sealed partial class MainForm : Form
         btnConnect.Click += OnConnect;
         btnClearLog.Click += (_, _) => txtLog.Clear();
         btnOpenLog.Click += (_, _) => LogService.OpenFolder();
-        btnDatabase.Click += OnOpenDatabase;
 
         navTree.AfterSelect += OnNavAfterSelect;
         navTree.NodeMouseClick += OnNavClick;
@@ -100,18 +102,25 @@ public sealed partial class MainForm : Form
         root.Nodes.Add(MakeNode("刀路创建", "toolpath"));
         root.Nodes.Add(MakeNode("自定义刀轨", "custompath"));
 
-        var future = new TreeNode("预留功能");
-        future.Nodes.Add(MakeNode("刀具库", "tools"));
-        future.Nodes.Add(MakeNode("刀槽库", "pockets"));
-        future.Nodes.Add(MakeNode("丝锥标准", "tapstd"));
-        future.Nodes.Add(MakeNode("丝锥切削参数", "tapparam"));
-        future.Nodes.Add(MakeNode("切削参数", "cutparam"));
-        future.Nodes.Add(MakeNode("后处理输出", "post"));
-        root.Nodes.Add(future);
+        // 工具库 / 文档库 是入口页：点击后显示卡片，卡片再打开独立窗口
+        // 所以树上不再挂子节点（子节点进树会让「同一功能有两个入口」）
+        root.Nodes.Add(MakeNode("工具库", "hub_tools"));
+        root.Nodes.Add(MakeNode("文档库", "hub_docs"));
 
         navTree.Nodes.Add(root);
         root.ExpandAll();
     }
+
+    /// <summary>
+    /// 页面 key → 树上应该高亮的节点 key。
+    /// 子页面（刀具库/刀槽库/…）没有自己的节点，就高亮所属入口。
+    /// </summary>
+    private static string NavKeyFor(string pageKey) => pageKey switch
+    {
+        "tools" or "pockets" or "db" => "hub_tools",
+        "tapstd" or "tapparam" => "hub_docs",
+        _ => pageKey
+    };
 
     private static TreeNode MakeNode(string text, string key) => new(text) { Name = key, Tag = key };
 
@@ -158,7 +167,7 @@ public sealed partial class MainForm : Form
         scrollHost.ResumeLayout();
         scrollHost.AutoScrollPosition = System.Drawing.Point.Empty;
 
-        SelectNavNode(key);
+        SelectNavNode(NavKeyFor(key));
 
         if (key == "tools") _toolLibPage?.Reload();
         if (key == "toolpath" && _session != null) RefreshToolList();
@@ -172,16 +181,20 @@ public sealed partial class MainForm : Form
         if (key == "toolpath") page = _toolpathPage;
         else if (key == "custompath") page = _customPathPage;
         else if (key == "connect") page = BuildHomePage();
+        else if (key == "hub_tools") page = BuildHubTools();
+        else if (key == "hub_docs") page = BuildHubDocs();
         else if (key == "tools") page = BuildToolLibPage();
         else if (key == "pockets") page = BuildPocketPage();
         else if (key == "tapstd") page = BuildTapStdPage();
         else if (key == "tapparam") page = BuildTapParamPage();
+        else if (key == "db") page = BuildDbPage();
         else page = BuildPlaceholderPage(key);
 
         // 页面一律填满内容区：
         // 不能给固定高度，否则点击内部控件会触发 AutoScroll 把页面滚走（工具栏会消失）
         page.Dock = DockStyle.Fill;
         Theme.Apply(page);          // 懒创建的页面也要套主题
+
         _pages[key] = page;
         return page;
     }
@@ -198,6 +211,113 @@ public sealed partial class MainForm : Form
                "    文件 → 执行 → NX Open → TrtNxServer.dll\r\n\r\n" +
                "第二步：点击左侧「连接 NX」"
     };
+
+    // ================= 入口页（工具库 / 文档库）=================
+    private Control BuildHubTools()
+    {
+        var hub = new HubPage("工具库", "刀具与刀槽是两套独立数据，数据库浏览器可查看原始表");
+        hub.AddCard("tools", "刀具库", "名称 / 类型 / 几何尺寸 / 工艺参数 / 刀槽分配");
+        hub.AddCard("pockets", "刀槽库", "刀槽编号 / 名称 / 容量（NX 机床视图的刀位）");
+        hub.AddCard("db", "数据库", $"查看 TrtToolLib 里的原始表：{ToolDb.DatabaseName}");
+        hub.CardOpened += (_, k) => OpenWindow(k);
+        return hub;
+    }
+
+    private Control BuildHubDocs()
+    {
+        var hub = new HubPage("文档库", "标准数据与工艺参数，供刀具库和建刀流程查询");
+        hub.AddCard("tapstd", "丝锥标准", "112 条：公制粗牙/细牙、英制 UNC/UNF/BSW、管螺纹，含螺距与底孔");
+        hub.AddCard("tapparam", "丝锥切削参数", "16 组：4 材料 × 2 丝锥类型 × 2 规格段 → 推荐转速/进给");
+        hub.CardOpened += (_, k) => OpenWindow(k);
+        return hub;
+    }
+
+    // ================= 独立窗口 =================
+    /// <summary>
+    /// 打开独立窗口。同一个 key 只允许一个窗口，已开就激活它。
+    /// 页面每次新建，随 Form 释放（不能复用主界面的缓存页面）。
+    /// </summary>
+    private void OpenWindow(string key)
+    {
+        try
+        {
+            OpenWindowCore(key);
+        }
+        catch (Exception ex)
+        {
+            Log($"[窗口错误] {key}: {ex.GetType().Name}: {ex.Message}");
+            MessageBox.Show(
+                $"打开窗口失败：\n\n{ex.GetType().Name}\n{ex.Message}\n\n{ex.StackTrace}",
+                "TRT", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private void OpenWindowCore(string key)
+    {
+        if (key == "db") { OnOpenDbViewer(); return; }
+
+        if (_windows.TryGetValue(key, out PageWindow? exist) && !exist.IsDisposed)
+        {
+            if (exist.WindowState == FormWindowState.Minimized)
+                exist.WindowState = FormWindowState.Normal;
+
+            exist.Activate();
+            exist.BringToFront();
+            return;
+        }
+
+        Control page;
+        Size size;
+        string title;
+        Func<bool>? dirty = null;
+
+        switch (key)
+        {
+            case "tools":
+                page = BuildToolLibPage();
+                size = new Size(1320, 700);
+                title = "刀具库";
+                dirty = () => _toolLibPage?.IsDirty ?? false;
+                break;
+
+            case "pockets":
+                page = BuildPocketPage();
+                size = new Size(940, 600);
+                title = "刀槽库";
+                dirty = () => _pocketPage?.IsDirty ?? false;
+                break;
+
+            case "tapstd":
+                page = BuildTapStdPage();
+                size = new Size(1120, 720);
+                title = "丝锥标准（只读）";
+                break;
+
+            case "tapparam":
+                page = BuildTapParamPage();
+                size = new Size(1160, 620);
+                title = "丝锥切削参数（只读）";
+                break;
+
+            default:
+                return;
+        }
+
+        var win = new PageWindow(title, page, size, dirty);
+        win.FormClosed += (_, _) =>
+        {
+            _windows.Remove(key);
+            if (key == "tools") _toolLibPage = null;
+            if (key == "pockets") _pocketPage = null;
+            if (key == "tapstd") _tapStdPage = null;
+            if (key == "tapparam") _tapParamPage = null;
+        };
+
+        _windows[key] = win;
+        win.Show(this);
+
+        Log($"打开窗口：{title}");
+    }
 
     private Control BuildToolLibPage()
     {
@@ -225,7 +345,47 @@ public sealed partial class MainForm : Form
         return _tapParamPage;
     }
 
-    private Control BuildPlaceholderPage(string key)    {
+    /// <summary>数据库浏览器入口页</summary>
+    private Control BuildDbPage()
+    {
+        var host = new Panel { Dock = DockStyle.Fill, BackColor = Theme.WindowBg };
+
+        var title = new Label
+        {
+            Text = "数据库",
+            Font = new Font("Microsoft YaHei UI", 15F, FontStyle.Bold),
+            ForeColor = Theme.Text,
+            AutoSize = true,
+            Location = new System.Drawing.Point(24, 20)
+        };
+
+        var info = new Label
+        {
+            Text = $"库：{ToolDb.DatabaseName}    实例：{ToolDb.InstanceName}",
+            Font = new Font("Microsoft YaHei UI", 9F),
+            ForeColor = Theme.TextMuted,
+            AutoSize = true,
+            Location = new System.Drawing.Point(26, 56)
+        };
+
+        var open = new Button
+        {
+            Text = "打开数据库浏览器",
+            Size = new Size(180, 36),
+            Location = new System.Drawing.Point(28, 96),
+            Tag = "primary",
+            UseVisualStyleBackColor = true
+        };
+        open.Click += (_, _) => OnOpenDbViewer();
+
+        host.Controls.Add(title);
+        host.Controls.Add(info);
+        host.Controls.Add(open);
+        return host;
+    }
+
+    private Control BuildPlaceholderPage(string key)
+    {
         string title = key switch
         {
             "cutparam" => "切削参数",
@@ -288,7 +448,7 @@ public sealed partial class MainForm : Form
     }
 
     // ================= 数据库浏览器 =================
-    private void OnOpenDatabase(object? sender, EventArgs e)
+    private void OnOpenDbViewer()
     {
         if (!ToolDb.EnsureCreated())
         {

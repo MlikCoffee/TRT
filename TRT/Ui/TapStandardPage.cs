@@ -39,16 +39,10 @@ public sealed partial class TapStandardPage : UserControl
     {
         InitializeComponent();
 
-        btnSave.Font = new Font(btnSave.Font, FontStyle.Bold);
-        btnSave.Tag = "primary";
-
-        btnAdd.Click += (_, _) => AddRow();
-        btnSave.Click += (_, _) => SaveAll();
+        // 丝锥标准是"只读参考数据"：由开发方导入更新，终端用户不能改
         btnReload.Click += (_, _) => Reload();
-        btnRestore.Click += (_, _) => RestoreDefaults();
 
         dgvItems.DataSource = _view;
-        dgvItems.CellEndEdit += (_, _) => MarkDirty();
 
         tree.AfterSelect += (_, e) => ApplyNode(e.Node);
 

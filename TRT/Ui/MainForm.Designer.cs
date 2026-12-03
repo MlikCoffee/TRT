@@ -23,7 +23,7 @@
             this.btnConnect = new System.Windows.Forms.Button();
             this.btnClearLog = new System.Windows.Forms.Button();
             this.btnOpenLog = new System.Windows.Forms.Button();
-            this.btnDatabase = new System.Windows.Forms.Button();
+            
             this.navTree = new System.Windows.Forms.TreeView();
             this.scrollHost = new System.Windows.Forms.Panel();
             this.txtLog = new System.Windows.Forms.TextBox();
@@ -36,7 +36,7 @@
             this.topPanel.Controls.Add(this.btnConnect);
             this.topPanel.Controls.Add(this.btnClearLog);
             this.topPanel.Controls.Add(this.btnOpenLog);
-            this.topPanel.Controls.Add(this.btnDatabase);
+            
             this.topPanel.Dock = System.Windows.Forms.DockStyle.Top;
             this.topPanel.Location = new System.Drawing.Point(0, 0);
             this.topPanel.Name = "topPanel";
@@ -80,15 +80,7 @@
             this.btnOpenLog.TabIndex = 3;
             this.btnOpenLog.Text = "日志目录";
             this.btnOpenLog.UseVisualStyleBackColor = true;
-            // 
-            // btnDatabase
-            // 
-            this.btnDatabase.Location = new System.Drawing.Point(382, 46);
-            this.btnDatabase.Name = "btnDatabase";
-            this.btnDatabase.Size = new System.Drawing.Size(100, 34);
-            this.btnDatabase.TabIndex = 4;
-            this.btnDatabase.Text = "数据库";
-            this.btnDatabase.UseVisualStyleBackColor = true;
+
             // 
             // navTree
             // 
@@ -153,7 +145,7 @@
         private System.Windows.Forms.Button btnConnect;
         private System.Windows.Forms.Button btnClearLog;
         private System.Windows.Forms.Button btnOpenLog;
-        private System.Windows.Forms.Button btnDatabase;
+        
         private System.Windows.Forms.TreeView navTree;
         private System.Windows.Forms.Panel scrollHost;
         private System.Windows.Forms.TextBox txtLog;
