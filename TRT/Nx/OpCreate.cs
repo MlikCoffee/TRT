@@ -161,12 +161,6 @@ internal static class OpCreate
         //     └── MILL_AREA（几何组，切削面积存在这里）
         //           └── 工序
         // 所以切削面积不是设在工序 builder 上，而是设在几何组上。
-        if (faceSets != null && faceSets.Count > 0 && geom != null)
-        {
-            NCGroup? area = EnsureMillArea(setup, geom, faceSets, log);
-            if (area != null) geom = area;
-        }
-
         // ---- 创建 ----
         string uniqueName = MakeUniqueName(setup, opName, log);
 
@@ -187,6 +181,12 @@ internal static class OpCreate
             log($"       typeName={typeName}, subtypeName={subtypeName}");
             return false;
         }
+
+        // ---- 切削面积（写在工序的 CutAreaGeometry 上）----
+        // 注意：不要走 MILL_AREA 几何组那条路（CreateMillAreaGeomBuilder 会报
+        //      「无法加载 DLL libuginit」，实测 2026-12-03）。
+        if (faceSets != null && faceSets.Count > 0)
+            AssignCutAreaOnOp(setup, part, newOp, faceSets, log);
 
         // ---- 应用切削参数 ----
         if (settings != null)
@@ -501,6 +501,170 @@ internal static class OpCreate
     }
 
     /// <summary>
+    /// 把「切削面积」的多个集写到工序 builder 的 CutAreaGeometry 上。
+    ///
+    /// 已验证可行的做法（2026-12-03）：
+    ///   var b = CreateXxxMillingBuilder(op);
+    ///   b.CutAreaGeometry.InitializeData(false);
+    ///   var list = b.CutAreaGeometry.GeometryList;
+    ///
+    ///   第 1 个集：直接把默认几何集替换成面规则
+    ///   后续集  ：CreateGeometrySet + Append + ReplaceRules
+    ///
+    ///   b.Commit(); b.Destroy();
+    ///
+    /// 注意：**不要**改用 MILL_AREA 几何组（CreateMillAreaGeomBuilder），
+    ///      那条路在 Remoting 环境下会报「无法加载 DLL libuginit」。
+    /// </summary>
+    private static void AssignCutAreaOnOp(CAMSetup setup, Part work, NXOpen.CAM.Operation op,
+                                          List<Tag[]> faceSets, Action<string> log)
+    {
+        object? builder = null;
+        Func<object>[] factories =
+        {
+            () => setup.CAMOperationCollection.CreateCavityMillingBuilder(op),
+            () => setup.CAMOperationCollection.CreateZlevelMillingBuilder(op),
+            () => setup.CAMOperationCollection.CreatePlanarMillingBuilder(op),
+            () => setup.CAMOperationCollection.CreateSurfaceContourBuilder(op),
+            () => setup.CAMOperationCollection.CreateFaceMillingBuilder(op)
+        };
+
+        foreach (Func<object> f in factories)
+        {
+            try
+            {
+                object b0 = f();
+                if (b0 != null) { builder = b0; break; }
+            }
+            catch { }
+        }
+
+        if (builder == null)
+        {
+            log("  [警告] 找不到该工序的 builder，切削面积未设置");
+            return;
+        }
+
+        try
+        {
+            log("    [切削面积] 步骤1: 取 CutAreaGeometry");
+            object? cutArea = GetProp(builder, "CutAreaGeometry");
+            if (cutArea == null)
+            {
+                log("  [提示] 该工序类型没有 CutAreaGeometry，切削面积已跳过");
+                return;
+            }
+
+            log("    [切削面积] 步骤2: InitializeData");
+            cutArea.GetType().GetMethod("InitializeData", new[] { typeof(bool) })
+                   ?.Invoke(cutArea, new object[] { false });
+
+            log("    [切削面积] 步骤3: 取 GeometryList");
+            object? list = GetProp(cutArea, "GeometryList");
+            if (list == null)
+            {
+                log("  [警告] 切削面积没有 GeometryList");
+                return;
+            }
+
+            log("    [切削面积] 步骤4: 取 ScRuleFactory");
+            var factory = work.ScRuleFactory;
+            log("    [切削面积] 步骤5: 建 RuleOptions");
+            var optProbe = factory.CreateRuleOptions();
+            optProbe.Dispose();
+            log("    [切削面积] 步骤6: ScRuleFactory 可用，继续");
+
+            log("    [切削面积] 步骤7: 取 ObjectManager");
+            var om = NXOpen.Session.GetSession().GetObjectManager();
+            log("    [切削面积] 步骤8: ObjectManager 就绪");
+            int setsDone = 0, facesDone = 0;
+
+            for (int i = 0; i < faceSets.Count; i++)
+            {
+                log($"    [切削面积] 集{i + 1}: 开始解析 {faceSets[i].Length} 个面");
+                var faces = new List<NXOpen.Face>();
+                foreach (Tag t in faceSets[i])
+                {
+                    try
+                    {
+                        if (om.GetTaggedObject(t) is NXOpen.Face f) faces.Add(f);
+                    }
+                    catch { }
+                }
+
+                log($"    [切削面积] 集{i + 1}: 解析到 {faces.Count} 个面");
+                if (faces.Count == 0) continue;
+
+                object? set = null;
+
+                if (i == 0)
+                {
+                    // 不用 FindItem（实测会触发 libuginit 加载失败），改用 GetContents()
+                    try
+                    {
+                        object? arr = list.GetType().GetMethod("GetContents", Type.EmptyTypes)
+                                          ?.Invoke(list, null);
+                        if (arr is Array a && a.Length > 0) set = a.GetValue(0);
+                    }
+                    catch (Exception ex)
+                    {
+                        log("    [切削面积] GetContents 失败: " + ex.Message);
+                    }
+                }
+
+                // 取不到（或第 2+ 个集）就新建一个集再追加
+                if (set == null)
+                {
+                    try
+                    {
+                        set = cutArea.GetType().GetMethod("CreateGeometrySet", Type.EmptyTypes)
+                                     ?.Invoke(cutArea, null);
+                        if (set != null)
+                            list.GetType().GetMethod("Append", new[] { set.GetType() })
+                                ?.Invoke(list, new[] { set });
+
+                        log($"    [切削面积] 新建几何集 #{i + 1}");
+                    }
+                    catch (Exception ex)
+                    {
+                        log("    [切削面积] 新建几何集失败: " + ex.Message);
+                        set = null;
+                    }
+                }
+
+                if (set == null) continue;
+
+                log($"    [切削面积] 集{i + 1}: 建 FaceDumbRule（{faces.Count} 面）");
+                var opt = work.ScRuleFactory.CreateRuleOptions();
+                opt.SetSelectedFromInactive(false);
+                var rule = work.ScRuleFactory.CreateRuleFaceDumb(faces.ToArray(), opt);
+                opt.Dispose();
+                log($"    [切削面积] 集{i + 1}: ReplaceRules");
+
+                object? col = GetProp(set, "ScCollector");
+                col?.GetType()
+                   .GetMethod("ReplaceRules", new[] { typeof(SelectionIntentRule[]), typeof(bool) })
+                   ?.Invoke(col, new object[] { new SelectionIntentRule[] { rule }, false });
+
+                setsDone++;
+                facesDone += faces.Count;
+                log($"    切削面积 集{setsDone}: {faces.Count} 个面");
+            }
+
+            NXObject? committed = builder.GetType()
+                                         .GetMethod("Commit", Type.EmptyTypes)
+                                         ?.Invoke(builder, null) as NXObject;
+            builder.GetType().GetMethod("Destroy", Type.EmptyTypes)?.Invoke(builder, null);
+
+            log($"  已设置切削面积: {setsDone} 个集 / {facesDone} 个面");
+        }
+        catch (Exception ex)
+        {
+            log("  [警告] 设置切削面积失败: " + ex.Message);
+        }
+    }
+
+    /// <summary>
     /// 确保 WORKPIECE 下有一个 MILL_AREA 几何组，并把选中的面按「集」设成它的切削面积。
     ///
     /// NX 的真实结构（journal：Record切割面积创建创建.cs）：
@@ -573,6 +737,7 @@ internal static class OpCreate
 
             for (int i = 0; i < faceSets.Count; i++)
             {
+                log($"    [切削面积] 集{i + 1}: 开始解析 {faceSets[i].Length} 个面");
                 var faces = new List<NXOpen.Face>();
                 foreach (Tag t in faceSets[i])
                 {
@@ -583,6 +748,7 @@ internal static class OpCreate
                     catch { }
                 }
 
+                log($"    [切削面积] 集{i + 1}: 解析到 {faces.Count} 个面");
                 if (faces.Count == 0) continue;
 
                 object? set;
@@ -604,10 +770,12 @@ internal static class OpCreate
 
                 if (set == null) continue;
 
+                log($"    [切削面积] 集{i + 1}: 建 FaceDumbRule（{faces.Count} 面）");
                 var opt = work.ScRuleFactory.CreateRuleOptions();
                 opt.SetSelectedFromInactive(false);
                 var rule = work.ScRuleFactory.CreateRuleFaceDumb(faces.ToArray(), opt);
                 opt.Dispose();
+                log($"    [切削面积] 集{i + 1}: ReplaceRules");
 
                 object? col = GetProp(set, "ScCollector");
                 col?.GetType()
