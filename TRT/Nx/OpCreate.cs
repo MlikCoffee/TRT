@@ -111,8 +111,9 @@ internal static class OpCreate
         ToolDef? def = ToolResolver.FindDefinition(toolName);
         if (def != null)
             log($"  刀具库定义: {def.Type} D{def.Diameter} R{def.Corner} 刃长{def.FluteLength}");
-        tool = ToolResolver.Resolve(setup, toolName, def, log); // tool = ToolResolver.Resolve(setup, toolName, def, log) ?? firstTool;   ?? firstTool 的意思是「刀没找到？那就抓部件里的第一把刀顶上
-       if (tool == null)
+        // 不兜底：找不到刀就停，绝不自动换一把
+        tool = ToolResolver.Resolve(setup, toolName, def, log);
+        if (tool == null)
         {
             log($"[失败] 找不到刀具「{toolName}」——已停止，不会自动换刀（防止撞机）");
             return false;
@@ -130,8 +131,8 @@ internal static class OpCreate
         {
             program ??= src.ParentProgramOrder;
             method ??= src.ParentMachineMethod;
-            tool ??= src.ParentMachineTool;
-            //geom ??= src.ParentGeometry;这行的意思是「没指定刀？那就照抄第一道工序用的刀」。 比"抓第一把"稍微好一点，但操作工根本不知道程序用了哪把刀——这更危险。
+            // tool 不继承：抄上一道工序的刀，操作工不知道程序用了哪把刀 → 撞机
+            geom ??= src.ParentGeometry;
         }
         else
         {
