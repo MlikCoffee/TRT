@@ -305,9 +305,14 @@ public sealed partial class MainForm : Form
         _opWindow = w;
 
         var names = new List<string>();
-        foreach (ToolDef t in ToolDb.Load()) names.Add(t.Name);
+        List<ToolDef> defs = ToolDb.Load();
+        foreach (ToolDef t in defs) names.Add(t.Name);
         foreach (string t in _partTools) if (!names.Contains(t)) names.Add(t);
-        w.SetTools(names);
+
+        w.SetTools(names, defs);
+
+        int withProc = defs.Count(d => d.SurfaceSpeed > 0 || d.FeedPerTooth > 0);
+        Log($"工序窗口刀具：库 {defs.Count} 把（{withProc} 把带工艺参数）+ 部件 {_partTools.Count} 把");
 
         w.BodySelectRequested += async (_, _) => await PickForOpWindow("body");
         w.BlankSelectRequested += async (_, _) => await PickForOpWindow("blank");

@@ -77,6 +77,7 @@ BEGIN
         FluteLength     FLOAT         NOT NULL CONSTRAINT DF_Tools_Fl   DEFAULT 20,
         EffectiveLength FLOAT         NOT NULL CONSTRAINT DF_Tools_El   DEFAULT 40,
         NeckDia         FLOAT         NULL,
+    Flutes          FLOAT         NULL,
         Note            NVARCHAR(256) NULL,
 
         ToolNo          NVARCHAR(16)  NULL,
@@ -235,6 +236,7 @@ IF COL_LENGTH('dbo.Tools','FeedPerTooth') IS NULL ALTER TABLE dbo.Tools ADD Feed
 IF COL_LENGTH('dbo.Tools','DepthPerCut')  IS NULL ALTER TABLE dbo.Tools ADD DepthPerCut  FLOAT NULL;
 IF COL_LENGTH('dbo.Tools','Pitch')        IS NULL ALTER TABLE dbo.Tools ADD Pitch        FLOAT NULL;
 IF COL_LENGTH('dbo.Tools','NeckDia')      IS NULL ALTER TABLE dbo.Tools ADD NeckDia      FLOAT NULL;
+IF COL_LENGTH('dbo.Tools','Flutes')       IS NULL ALTER TABLE dbo.Tools ADD Flutes       FLOAT NULL;
 IF COL_LENGTH('dbo.Tools','PocketNo')     IS NULL ALTER TABLE dbo.Tools ADD PocketNo     INT NULL;
 IF COL_LENGTH('dbo.Tools','PocketName')   IS NULL ALTER TABLE dbo.Tools ADD PocketName   NVARCHAR(64) NULL;
 IF COL_LENGTH('dbo.Tools','HolderName')   IS NULL ALTER TABLE dbo.Tools ADD HolderName   NVARCHAR(64) NULL;
@@ -325,7 +327,7 @@ GROUP BY PocketNo;";
     private const string SelectColumns = @"
 Name, Type, Diameter, Corner, FluteLength, EffectiveLength, Note,
 ToolNo, OffsetNo, Material, Speed, Feed, Plunge, Rapid, SurfaceSpeed, FeedPerTooth, DepthPerCut,
-PocketNo, PocketName, HolderName, Pitch, NeckDia";
+PocketNo, PocketName, HolderName, Pitch, NeckDia, Flutes";
 
     public static List<ToolDef> Load()
     {
@@ -344,7 +346,7 @@ PocketNo, PocketName, HolderName, Pitch, NeckDia";
                         {
                             list.Add(new ToolDef
                             {
-                                Id = r.GetInt32(22),
+                                Id = r.GetInt32(23),
                                 Name = Str(r, 0),
                                 Type = r.IsDBNull(1) ? "平底" : Str(r, 1),
                                 Diameter = Num(r, 2) ?? 6,
@@ -366,7 +368,8 @@ PocketNo, PocketName, HolderName, Pitch, NeckDia";
                                 PocketName = Str(r, 18),
                                 HolderName = Str(r, 19),
                                 Pitch = Num(r, 20),
-                                NeckDia = Num(r, 21)
+                                NeckDia = Num(r, 21),
+                                Flutes = Num(r, 22)
                             });
                         }
                     }
@@ -438,7 +441,7 @@ PocketNo, PocketName, HolderName, Pitch, NeckDia";
 INSERT INTO dbo.Tools ({SelectColumns})
 VALUES (@n, @t, @d, @c, @fl, @el, @note,
         @toolNo, @offsetNo, @material, @speed, @feed, @plunge, @rapid,
-        @surf, @fpt, @dpc, @pocketNo, @pocketName, @holderName, @pitch, @neckDia);
+        @surf, @fpt, @dpc, @pocketNo, @pocketName, @holderName, @pitch, @neckDia, @flutes);
 SELECT CAST(SCOPE_IDENTITY() AS INT);";
                             }
                             else
@@ -451,7 +454,7 @@ UPDATE dbo.Tools SET
     Speed = @speed, Feed = @feed, Plunge = @plunge, Rapid = @rapid,
     SurfaceSpeed = @surf, FeedPerTooth = @fpt, DepthPerCut = @dpc,
     PocketNo = @pocketNo, PocketName = @pocketName, HolderName = @holderName,
-    Pitch = @pitch, NeckDia = @neckDia,
+    Pitch = @pitch, NeckDia = @neckDia, Flutes = @flutes,
     UpdatedAt = SYSDATETIME()
 WHERE Id = @id;";
                                 cmd.Parameters.Add("@id", SqlDbType.Int).Value = t.Id;
@@ -511,6 +514,7 @@ WHERE Id = @id;";
         cmd.Parameters.Add("@holderName", SqlDbType.NVarChar, 64).Value = Db(t.HolderName);
         cmd.Parameters.Add("@pitch", SqlDbType.Float).Value = Db(t.Pitch);
         cmd.Parameters.Add("@neckDia", SqlDbType.Float).Value = Db(t.NeckDia);
+        cmd.Parameters.Add("@flutes", SqlDbType.Float).Value = Db(t.Flutes);
     }
     private static object Db(string s) =>
         string.IsNullOrWhiteSpace(s) ? DBNull.Value : s;

@@ -24,7 +24,18 @@ public sealed class OperationWindow : Form
 
     private TextBox _txtName = null!;
     private ComboBox _cmbType = null!, _cmbTool = null!, _cmbPattern = null!, _cmbStepType = null!;
-    private NumericUpDown _numStep = null!, _numDepth = null!, _numRpm = null!, _numFeed = null!;
+    private NumericUpDown _numStep = null!, _numDepth = null!;
+
+    // 进给率和速度页：全部用纯文本框（不用 NumericUpDown，避免右边的上下箭头/灰块）
+    private TextBox _txtVc = null!, _txtFz = null!, _txtZ = null!;
+    private TextBox _txtRpm = null!, _txtFeed = null!;
+    private ComboBox _cmbDc = null!;
+
+    /// <summary>当前刀具直径（优先用刀具库里存的，取不到再从刀名解析）</summary>
+    private double _dc;
+
+    /// <summary>刀名 → 刀具库定义（取直径/线速度/每齿进给/刃数）</summary>
+    private readonly Dictionary<string, ToolDef> _defs = new(StringComparer.OrdinalIgnoreCase);
     private Label _lblBody = null!;
     private DataGridView _gridSets = null!;
     private Label _lblBlank = null!, _lblCheck = null!;
@@ -224,6 +235,18 @@ public sealed class OperationWindow : Form
         var g2 = Group("刀轨设置", 0, 128, 760, 268, out int t2);
         int y = t2;
         _cmbTool = new ComboBox { Location = new Point(430, y), Size = new Size(300, 28), DropDownStyle = ComboBoxStyle.DropDownList };
+
+        // 选刀时同步到「进给率和速度」页的直径下拉
+        _cmbTool.SelectedIndexChanged += (_, _) =>
+        {
+            if (_cmbDc == null) return;
+            string name = _cmbTool.SelectedItem?.ToString() ?? "";
+            if (name.Length == 0) return;
+
+            if (!_cmbDc.Items.Contains(name)) _cmbDc.Items.Add(name);
+            if (!Equals(_cmbDc.SelectedItem, name)) _cmbDc.SelectedItem = name;
+        };
+
         g2.Controls.Add(RowLabel("刀具", 12, y));
         g2.Controls.Add(_cmbTool);
         y += 42;
@@ -416,27 +439,186 @@ public sealed class OperationWindow : Form
     {
         var page = new Panel { BackColor = Theme.WindowBg };
 
-        var g = Group("进给率和速度", 0, 0, 760, 200, out int t);
+        var g = Group("进给率和速度", 0, 0, 760, 470, out int t);
 
-        _numRpm = new NumericUpDown { Location = new Point(430, t), Size = new Size(300, 28), Maximum = 60000, Minimum = 0, Value = 3000, TextAlign = HorizontalAlignment.Right };
-        _numFeed = new NumericUpDown { Location = new Point(430, t + 42), Size = new Size(300, 28), Maximum = 60000, Minimum = 0, Value = 1000, TextAlign = HorizontalAlignment.Right };
+        // ---- 刀具直径：下拉选刀具库里的刀，直径从刀名解析 ----
+        _cmbDc = new ComboBox
+        {
+            Location = new Point(430, t),
+            Size = new Size(300, 28),
+            DropDownStyle = ComboBoxStyle.DropDownList
+        };
+        _cmbDc.SelectedIndexChanged += (_, _) =>
+        {
+            string name = _cmbDc.SelectedItem?.ToString() ?? "";
+            double d = DiameterOf(name);
+            _dc = d;
 
-        g.Controls.Add(RowLabel("主轴转速 rpm", 12, t));
-        g.Controls.Add(_numRpm);
-        g.Controls.Add(RowLabel("切削进给 mm/min", 12, t + 42));
-        g.Controls.Add(_numFeed);
+            // 刀具库里存了工艺参数就带出来（没存的保持原值）
+            if (_defs.TryGetValue(name, out ToolDef? def) && def != null)
+            {
+                if (def.SurfaceSpeed is double vc && vc > 0)
+                    _txtVc.Text = vc.ToString("0.##");
+
+                if (def.FeedPerTooth is double fz && fz > 0)
+                    _txtFz.Text = fz.ToString("0.###");
+
+                if (def.Flutes is double z && z > 0)
+                    _txtZ.Text = z.ToString("0.#");
+            }
+
+            // 同步到「主要」页的刀具下拉，避免两处不一致
+            if (name.Length > 0 && _cmbTool.Items.Contains(name) &&
+                !Equals(_cmbTool.SelectedItem, name))
+            {
+                _cmbTool.SelectedItem = name;
+            }
+        };
+
+        // ---- 线速度 / 每齿进给 / 刃数 ----
+        _txtVc = MakeText(430, t + 42, 300, "0");
+        _txtFz = MakeText(430, t + 84, 300, "0.0");
+        _txtZ = MakeText(430, t + 126, 300, "2");
+
+        // ---- 转速 / 进给 ----
+        _txtRpm = MakeText(430, t + 168, 300, "3000");
+        _txtFeed = MakeText(430, t + 210, 300, "1000");
+
+        g.Controls.Add(RowLabel("刀具（直径来源）", 12, t));
+        g.Controls.Add(_cmbDc);
+
+        g.Controls.Add(RowLabel("线速度 vc m/min", 12, t + 42));
+        g.Controls.Add(_txtVc);
+
+        g.Controls.Add(RowLabel("每齿进给 fz mm/t", 12, t + 84));
+        g.Controls.Add(_txtFz);
+
+        g.Controls.Add(RowLabel("刃数 z", 12, t + 126));
+        g.Controls.Add(_txtZ);
+
+        g.Controls.Add(RowLabel("主轴转速 n rpm", 12, t + 168));
+        g.Controls.Add(_txtRpm);
+
+        g.Controls.Add(RowLabel("切削进给 vf mm/min", 12, t + 210));
+        g.Controls.Add(_txtFeed);
+
+        var btnCalc = new Button
+        {
+            Text = "按线速度计算转速/进给",
+            Location = new Point(430, t + 254),
+            Size = new Size(300, 34),
+            UseVisualStyleBackColor = true
+        };
+        btnCalc.Click += (_, _) => CalculateSpeedFeed();
+        g.Controls.Add(btnCalc);
 
         var tip = new Label
         {
-            Text = "选择刀具后会自动填入刀具库里的转速/进给（刀具库没填则保持当前值）",
+            Text = "n = 1000 × vc / (π × DC)        vf = n × fz × z\r\n" +
+                   "选刀时会按刀名自动填直径（如 D6 → 6）；线速度和每齿进给可用刀具库里的值",
             AutoSize = true,
-            Location = new Point(12, t + 92),
+            Location = new Point(12, t + 300),
             ForeColor = Theme.TextMuted
         };
         g.Controls.Add(tip);
 
         page.Controls.Add(g);
         return page;
+    }
+
+
+
+    /// <summary>
+    /// 取刀具直径：优先用刀具库里存的实际直径，
+    /// 库里没有（比如部件里原有的刀）再从刀名解析（D6 → 6）。
+    /// </summary>
+    private double DiameterOf(string name)
+    {
+        if (!string.IsNullOrWhiteSpace(name) &&
+            _defs.TryGetValue(name, out ToolDef? def) && def != null && def.Diameter > 0)
+            return def.Diameter;
+
+        return ParseDiameterFromToolName(name);
+    }
+
+    /// <summary>从刀名里解析直径：D6 → 6、D63 → 63、D6.5 → 6.5</summary>
+    private static double ParseDiameterFromToolName(string name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return 0;
+
+        var m = System.Text.RegularExpressions.Regex.Match(
+            name, @"[Dd]\s*(\d+(?:\.\d+)?)");
+
+        if (m.Success && double.TryParse(m.Groups[1].Value,
+                System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out double d))
+            return d;
+
+        return 0;
+    }
+
+    /// <summary>造一个右对齐的纯文本框</summary>
+    private static TextBox MakeText(int x, int y, int w, string text)
+    {
+        return new TextBox
+        {
+            Location = new Point(x, y),
+            Size = new Size(w, 26),
+            Text = text,
+            TextAlign = HorizontalAlignment.Right
+        };
+    }
+
+    /// <summary>把文本框里的内容解析成数字，解析不出就用默认值</summary>
+    private static decimal ParseDec(string? text, decimal fallback)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return fallback;
+
+        if (decimal.TryParse(text.Trim(), System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.CurrentCulture, out decimal v))
+            return v;
+
+        if (decimal.TryParse(text.Trim(), System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out v))
+            return v;
+
+        return fallback;
+    }
+
+    /// <summary>
+    /// 按「线速度 + 每齿进给 + 刃数 + 直径」算转速和进给。
+    ///
+    ///   n  = 1000 × vc / (π × DC)
+    ///   vf = n × fz × z
+    ///
+    /// 公式来自住友《技术指导资料》立铣刀加工篇 N19（见项目文档 28.5）。
+    /// </summary>
+    private void CalculateSpeedFeed()
+    {
+        double dc = _dc;
+        if (dc <= 0)
+        {
+            MessageBox.Show("请先在「刀具」下拉里选择一把刀（直径从刀名解析，如 D6 → 6mm）。",
+                "缺少刀具", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
+        double vc = (double)ParseDec(_txtVc.Text, 0);
+        double fz = (double)ParseDec(_txtFz.Text, 0);
+        double z = (double)ParseDec(_txtZ.Text, 2);
+
+        if (vc <= 0 || fz <= 0)
+        {
+            MessageBox.Show("线速度 vc 和每齿进给 fz 都要大于 0。", "缺少参数",
+                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
+        double n = 1000.0 * vc / (Math.PI * dc);
+        double vf = n * fz * z;
+
+        _txtRpm.Text = Math.Round(n).ToString("0");
+        _txtFeed.Text = Math.Round(vf).ToString("0");
     }
 
     private Panel BuildTipPage(string title, string text)
@@ -451,11 +633,26 @@ public sealed class OperationWindow : Form
     // ==================================================================
     // 外部接口
     // ==================================================================
-    public void SetTools(IEnumerable<string> names)
+    public void SetTools(IEnumerable<string> names, IEnumerable<ToolDef>? defs = null)
     {
+        _defs.Clear();
+        if (defs != null)
+        {
+            foreach (ToolDef d in defs)
+                if (!string.IsNullOrWhiteSpace(d.Name)) _defs[d.Name] = d;
+        }
+
         _cmbTool.Items.Clear();
         foreach (string n in names) _cmbTool.Items.Add(n);
         if (_cmbTool.Items.Count > 0) _cmbTool.SelectedIndex = 0;
+
+        // 直径下拉用同一份刀具清单
+        if (_cmbDc != null)
+        {
+            _cmbDc.Items.Clear();
+            foreach (object o in _cmbTool.Items) _cmbDc.Items.Add(o);
+            if (_cmbDc.Items.Count > 0) _cmbDc.SelectedIndex = _cmbTool.SelectedIndex;
+        }
     }
 
     public string SelectedToolName => _cmbTool.SelectedItem?.ToString() ?? "";
@@ -486,16 +683,16 @@ public sealed class OperationWindow : Form
             StepoverType = _cmbStepType.SelectedItem?.ToString() ?? "恒定",
             Stepover = _numStep.Value,
             DepthPerCut = _numDepth.Value,
-            SpindleRpm = _numRpm.Value,
-            FeedRate = _numFeed.Value
+            SpindleRpm = ParseDec(_txtRpm.Text, 3000),
+            FeedRate = ParseDec(_txtFeed.Text, 1000)
         };
     }
 
     /// <summary>刀具切换时回填转速/进给（由调用方按刀具库查好后调用）</summary>
     public void ApplyToolParams(decimal? rpm, decimal? feed, decimal? depth)
     {
-        if (rpm.HasValue) _numRpm.Value = Math.Min(_numRpm.Maximum, Math.Max(_numRpm.Minimum, rpm.Value));
-        if (feed.HasValue) _numFeed.Value = Math.Min(_numFeed.Maximum, Math.Max(_numFeed.Minimum, feed.Value));
+        if (rpm.HasValue) _txtRpm.Text = ((int)rpm.Value).ToString();
+        if (feed.HasValue) _txtFeed.Text = ((int)feed.Value).ToString();
         if (depth.HasValue) _numDepth.Value = Math.Min(_numDepth.Maximum, Math.Max(_numDepth.Minimum, depth.Value));
     }
 }

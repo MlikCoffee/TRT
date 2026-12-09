@@ -98,6 +98,15 @@ public class ToolDef : INotifyPropertyChanged
         set { _neckDia = value; OnChanged(nameof(NeckDia)); }
     }
 
+    private double? _flutes = 2;
+
+    /// <summary>刃数（用于算进给：vf = n × fz × z）</summary>
+    public double? Flutes
+    {
+        get => _flutes;
+        set { _flutes = value; OnChanged(nameof(Flutes)); }
+    }
+
     /// <summary>有效长度 mm</summary>
     public double EffectiveLength
     {
