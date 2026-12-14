@@ -230,6 +230,137 @@ internal static class OpCreate
     }
 
     /// <summary>
+    /// 判断某个体是否已经在几何集合里。
+    ///
+    /// 为什么需要：如果 WORKPIECE 的部件几何里已经有这个体，
+    /// 再次 geo.AppendGeometrySet(...) 会让 NX 抛「内部错误：内存访问违例」
+    /// （2026-12-14 在部件 38-A00 上复现；2026-12-02 也出现过一次）。
+    /// </summary>
+    private static bool GeometryContains(Geometry geo, DisplayableObject target, Action<string> log)
+    {
+        try
+        {
+            object? list = GetProp(geo, "GeometryList");
+            log("      [几何检查] GeometryList = " + (list?.GetType().Name ?? "null"));
+
+            object? contents = list?.GetType().GetMethod("GetContents", Type.EmptyTypes)
+                                   ?.Invoke(list, null);
+
+            if (contents is not Array sets)
+            {
+                log("      [几何检查] GetContents = " + (contents?.GetType().Name ?? "null"));
+                return false;
+            }
+
+            log($"      [几何检查] 集数 = {sets.Length}");
+
+            foreach (object? set in sets)
+            {
+                if (set == null) continue;
+
+                object? col = GetProp(set, "ScCollector");
+                object? objs = col?.GetType().GetMethod("GetObjects", Type.EmptyTypes)
+                                   ?.Invoke(col, null);
+
+                int cnt = 0;
+
+                if (objs is System.Collections.IEnumerable en)
+                {
+                    foreach (object? o in en)
+                    {
+                        cnt++;
+                        if (o is TaggedObject t)
+                        {
+                            log($"      [几何检查] 集对象: {o.GetType().Name} tag={t.Tag} 目标={target.Tag}");
+
+                            if (t.Tag == target.Tag || Convert.ToInt64(t.Tag) == Convert.ToInt64(target.Tag))
+                                return true;
+                        }
+                    }
+                }
+
+                log($"      [几何检查] 该集对象数 = {cnt}（objs={(objs?.GetType().Name ?? "null")}）");
+            }
+        }
+        catch (Exception ex)
+        {
+            log("  [提示] 检查已有部件几何失败: " + ex.Message);
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// 用 NX 自己的做法往已有部件几何里"追加"一个体（journal 实证）：
+    ///   GeometrySet.ScCollector.ReplaceRules( new[]{ BodyDumbRule(已有体 + 新体) }, false )
+    ///
+    /// 为什么不用 AppendGeometrySet：
+    ///   2026-12-14 在部件 38-A00 上实测：几何集里已有 Body 93236，
+    ///   再 AppendGeometrySet(88708) → NX 抛「内部错误：内存访问违例」。
+    ///   NX 自己的「选择部件」journal 用的是 Set 0 + ReplaceRules，从来不用 Append。
+    /// </summary>
+    private static bool TryAppendBodyByRule(Geometry geo, DisplayableObject target, Action<string> log)
+    {
+        try
+        {
+            NXOpen.Body? body = target as NXOpen.Body;
+            if (body == null) return false;
+
+            object? list = GetProp(geo, "GeometryList");
+            object? set = list?.GetType().GetMethod("FindItem", new[] { typeof(int) })
+                               ?.Invoke(list, new object[] { 0 });
+
+            object? col = set == null ? null : GetProp(set, "ScCollector");
+            if (col == null)
+            {
+                log("      [规则] 找不到 GeometrySet/ScCollector");
+                return false;
+            }
+
+            // 集里已有的体 + 新选的体（没有就加）→ 用一个 BodyDumbRule 一起写回去
+            var bodies = new List<NXOpen.Body>();
+            try
+            {
+                object? objs = col.GetType().GetMethod("GetObjects", Type.EmptyTypes)
+                                  ?.Invoke(col, null);
+
+                if (objs is System.Collections.IEnumerable en)
+                {
+                    foreach (object? o in en)
+                        if (o is NXOpen.Body b) bodies.Add(b);
+                }
+            }
+            catch { }
+
+            bool exists = false;
+            foreach (NXOpen.Body b in bodies)
+                if (Convert.ToInt64(b.Tag) == Convert.ToInt64(body.Tag)) { exists = true; break; }
+
+            if (!exists) bodies.Add(body);
+
+            Part work = Sess.Parts.Work;
+
+            var opt = work.ScRuleFactory.CreateRuleOptions();
+            opt.SetSelectedFromInactive(false);
+            var rule = work.ScRuleFactory.CreateRuleBodyDumb(bodies.ToArray(), true, opt);
+            opt.Dispose();
+
+            col.GetType()
+               .GetMethod("ReplaceRules", new[] { typeof(SelectionIntentRule[]), typeof(bool) })
+               ?.Invoke(col, new object[] { new SelectionIntentRule[] { rule }, false });
+
+            log($"      [规则] ReplaceRules 完成，体数 {bodies.Count}");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            log("      [规则] 失败: " + ex.Message);
+            return false;
+        }
+    }
+
+
+    /// <summary>
     /// 把选中的实体赋给几何组（通常是 WORKPIECE）的「部件几何」。
     /// 没有这一步工序就没有可加工对象，生成出来刀路长度为 0。
     ///
@@ -283,8 +414,35 @@ internal static class OpCreate
             //     模板传 null                 → 关闭干净 ✓
             //   原因：CreateGeometrySet() 会在部件的几何列表里留下一个模板集，
             //   关闭时变成悬空引用，最终导致 NX 内存访问违例。
-            geo.AppendGeometrySet(null, new DisplayableObject[] { target });
-            log($"  已把 {target.GetType().Name} 赋给「{geomGroup.Name}」的部件几何");
+            //
+            // ⚠️ 2026-12-14：如果部件几何里已经有这个体，再 Append 一次会抛
+            //    「内部错误：内存访问违例」（部件 38-A00 上复现，12-02 也出现过）。
+            //    所以先查有没有，有就跳过。
+            // ★ 必须先 InitializeData(false)：NX 自己的 journal 就是这么做的
+            //   （Record选部件.cs：PartGeometry.InitializeData(false) 然后才取 GeometryList）。
+            //   不调的话 GeometryList 是空的（GeometryContains 查不到），
+            //   往没初始化的几何 AppendGeometrySet 会抛「内存访问违例」。
+            log("    [几何] 步骤1: PartGeometry.InitializeData 开始");
+            geo.InitializeData(false);
+            log("    [几何] 步骤1: PartGeometry.InitializeData 完成");
+
+            bool has = GeometryContains(geo, target, log);
+            log("    [几何] 步骤2: GeometryContains = " + has);
+
+            if (has)
+            {
+                log($"  部件几何里已有该体，跳过重复添加（「{geomGroup.Name}」）");
+            }
+            else if (TryAppendBodyByRule(geo, target, log))
+            {
+                log($"  已把 {target.GetType().Name} 赋给「{geomGroup.Name}」的部件几何（规则方式）");
+            }
+            else
+            {
+                // 兜底：老方式（几何为空时可用；集里已有内容时 NX 会抛内存访问违例）
+                geo.AppendGeometrySet(null, new DisplayableObject[] { target });
+                log($"  已把 {target.GetType().Name} 赋给「{geomGroup.Name}」的部件几何");
+            }
         }
         catch (Exception ex)
         {
@@ -321,6 +479,14 @@ internal static class OpCreate
                 log("  [警告] 该 builder 没有 BlankGeometry，毛坯未设置");
                 return;
             }
+
+            // NX journal 同样先 InitializeData(false) 再动毛坯的 GeometryList
+            try
+            {
+                blank.GetType().GetMethod("InitializeData", new[] { typeof(bool) })
+                     ?.Invoke(blank, new object[] { false });
+            }
+            catch { }
 
             blank.BlankToggleValue = true;
 
@@ -424,6 +590,9 @@ internal static class OpCreate
                 log("  [警告] 该 builder 没有 CheckGeometry，检查体未设置");
                 return;
             }
+
+            // 动 CheckGeometry 的几何集之前先 InitializeData（同 PartGeometry）
+            check.InitializeData(false);
 
             check.AppendGeometrySet(null, new DisplayableObject[] { target });
             log("  检查体: 已设置");
