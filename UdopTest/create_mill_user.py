@@ -17,6 +17,7 @@ import traceback
 
 import NXOpen
 import NXOpen.CAM
+import NXOpen.UF
 
 
 EXIT_NAME = "TRT_UDOP"        # 环境变量名（值 = DLL 路径，我们已设好）
@@ -174,7 +175,6 @@ def main():
 
     # ---------- 3.5 进给率 / 转速（UF 参数，跟 TRT 一样） ----------
     try:
-        import NXOpen.UF
         uf = NXOpen.UF.UFSession.GetUFSession()
         tag = op.Tag
         uf.Param.SetDoubleValue(tag, NXOpen.UF.UFConstants.UF_PARAM_FEED_CUT, 1000.0)
