@@ -36,7 +36,6 @@ internal static class OpCreate
 
         // ---- 自动挑选父组 ----
         NCGroup? program = null, method = null, millMethod = null, tool = null, geom = null;
-        NCGroup? firstTool = null;
         NCGroup? plainProgram = null;   // 没有 PROGRAM 时的兜底程序组
         var methodNames = new List<string>();
         int groupCount = 0;
@@ -51,7 +50,7 @@ internal static class OpCreate
 
             if (g is NXOpen.CAM.Tool)
             {
-                firstTool ??= g;
+                // 刀具组：不再记录"第一把刀"（原来给 ?? firstTool 兜底用，已拆除）
             }
             else if (g is Method)
             {

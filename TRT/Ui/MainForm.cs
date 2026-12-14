@@ -32,6 +32,7 @@ public sealed partial class MainForm : Form
     private List<string> _partTools = new();
 
     private NXOpen.Session? _session;
+    private Button? _btnDisconnect;
 
     /// <summary>选中的实体 Tag（只存 Tag，不存对象代理，避免部件卸载后悬空引用）</summary>
     private Tag _selectedBodyTag;
@@ -57,9 +58,19 @@ public sealed partial class MainForm : Form
         btnOpenLog.Click += (_, _) => LogService.OpenFolder();
 
         navTree.AfterSelect += OnNavAfterSelect;
-        navTree.NodeMouseClick += OnNavClick;
 
         btnConnect.Tag = "primary";      // 主按钮（强调色）
+
+        // 「断开 NX」按钮：放在「日志目录」右边
+        _btnDisconnect = new Button
+        {
+            Text = "断开 NX",
+            Location = new System.Drawing.Point(382, 46),
+            Size = new Size(112, 34),
+            UseVisualStyleBackColor = true
+        };
+        _btnDisconnect.Click += OnDisconnect;
+        topPanel.Controls.Add(_btnDisconnect);
 
         _toolpathPage.CreateRequested += OnCreateToolpath;
         _customPathPage.ImportRequested += OnImportClsf;
@@ -97,18 +108,15 @@ public sealed partial class MainForm : Form
     // ================= 左侧菜单节点 =================
     private void BuildNavNodes()
     {
-        var root = new TreeNode("TRT 功能");
-        root.Nodes.Add(MakeNode("连接 NX", "connect"));
-        root.Nodes.Add(MakeNode("工序创建", "opwin"));
-        root.Nodes.Add(MakeNode("自定义刀轨", "custompath"));
+        // 直接挂在树上，不要「TRT 功能」这一层父节点
+        // 「连接 NX」不在树上——顶部已经有按钮（btnConnect）
+        navTree.Nodes.Add(MakeNode("工序创建", "opwin"));
+        navTree.Nodes.Add(MakeNode("自定义刀轨", "custompath"));
 
         // 工具库 / 文档库 是入口页：点击后显示卡片，卡片再打开独立窗口
         // 所以树上不再挂子节点（子节点进树会让「同一功能有两个入口」）
-        root.Nodes.Add(MakeNode("工具库", "hub_tools"));
-        root.Nodes.Add(MakeNode("文档库", "hub_docs"));
-
-        navTree.Nodes.Add(root);
-        root.ExpandAll();
+        navTree.Nodes.Add(MakeNode("工具库", "hub_tools"));
+        navTree.Nodes.Add(MakeNode("文档库", "hub_docs"));
     }
 
     /// <summary>
@@ -148,12 +156,6 @@ public sealed partial class MainForm : Form
     {
         if (e.Node?.Tag is not string key) return;
         ShowPage(key);
-    }
-
-    private void OnNavClick(object? sender, TreeNodeMouseClickEventArgs e)
-    {
-        if (e.Node?.Tag as string == "connect")
-            OnConnect(sender, EventArgs.Empty);
     }
 
     // ================= 页面切换 =================
@@ -210,7 +212,7 @@ public sealed partial class MainForm : Form
         Text = "尚未连接 NX\r\n\r\n" +
                "第一步：在 NX 里执行一次服务端\r\n" +
                "    文件 → 执行 → NX Open → TrtNxServer.dll\r\n\r\n" +
-               "第二步：点击左侧「连接 NX」"
+               "第二步：点击顶部「连接 NX」按钮"
     };
 
     // ================= 入口页（工具库 / 文档库）=================
@@ -679,6 +681,7 @@ public sealed partial class MainForm : Form
     {
         _busy = busy;
         btnConnect.Enabled = !busy && _session == null;
+        if (_btnDisconnect != null) _btnDisconnect.Enabled = !busy && _session != null;
         navTree.Enabled = !busy;
         _toolpathPage.SetCreateEnabled(!busy);
         Cursor = busy ? Cursors.WaitCursor : Cursors.Default;
@@ -770,6 +773,37 @@ public sealed partial class MainForm : Form
         catch (Exception ex) { log("读取刀具: " + Describe(ex)); }
 
         return r;
+    }
+
+    /// <summary>
+    /// 断开与 NX 的连接：只清 TRT 这边的状态，不动 NX 里的部件/工序。
+    /// </summary>
+    private void OnDisconnect(object? sender, EventArgs e)
+    {
+        if (_session == null) { Log("尚未连接 NX。"); return; }
+        if (_busy) return;
+
+        NxRemoting.Disconnect();
+        _session = null;
+
+        // 之前的选中/部件刀具都作废
+        _selectedBodyTag = default;
+        _partTools.Clear();
+        Tp.SetBodyText("");
+        Tp.SetFacesText("");
+
+        // 工序窗口里的标签引用的是旧会话，一并关掉
+        try
+        {
+            if (_opWindow != null && !_opWindow.IsDisposed) _opWindow.Close();
+        }
+        catch { }
+
+        SetBusy(false);
+        lblStatus.Text = "NX 状态：未连接";
+        lblStatus.ForeColor = Color.DimGray;
+
+        Log("[已断开] 已停止连接 NX（NX 里的部件不受影响）");
     }
 
     private async void OnConnect(object? sender, EventArgs e)
