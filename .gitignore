@@ -41,3 +41,7 @@ TRT1.sln.DotSettings.user
 *.jpg
 *.jpeg
 !TRT/Icon/*.png
+
+# Python 缓存
+__pycache__/
+*.pyc
