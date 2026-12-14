@@ -103,6 +103,8 @@ def main():
 
     # ---------- 2. 试几种 typeName / subtypeName 组合 ----------
     attempts = [
+        # ★ 2026-12-14 实测确认：MILL_USER 在 generic_motion（通用运动）模板下
+        ("generic_motion", "MILL_USER"),
         ("mill_planar", "MILL_USER"),
         ("mill_contour", "MILL_USER"),
         ("mill_multi-axis", "MILL_USER"),
