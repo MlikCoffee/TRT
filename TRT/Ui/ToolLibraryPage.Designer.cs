@@ -33,6 +33,7 @@
             this.colNeckDia = new System.Windows.Forms.DataGridViewTextBoxColumn();
             this.colCorner = new System.Windows.Forms.DataGridViewTextBoxColumn();
             this.colFlute = new System.Windows.Forms.DataGridViewTextBoxColumn();
+            this.colFlutes = new System.Windows.Forms.DataGridViewTextBoxColumn();
             this.colEffective = new System.Windows.Forms.DataGridViewTextBoxColumn();
             this.colSpeed = new System.Windows.Forms.DataGridViewTextBoxColumn();
             this.colFeed = new System.Windows.Forms.DataGridViewTextBoxColumn();
@@ -147,6 +148,7 @@
             this.colNeckDia,
             this.colCorner,
             this.colFlute,
+            this.colFlutes,
             this.colEffective,
             this.colSpeed,
             this.colFeed,
@@ -222,6 +224,14 @@
             this.colFlute.Name = "colFlute";
             this.colFlute.SortMode = System.Windows.Forms.DataGridViewColumnSortMode.NotSortable;
             this.colFlute.Width = 56;
+            // 
+            // colFlutes
+            // 
+            this.colFlutes.DataPropertyName = "Flutes";
+            this.colFlutes.HeaderText = "刃数";
+            this.colFlutes.Name = "colFlutes";
+            this.colFlutes.SortMode = System.Windows.Forms.DataGridViewColumnSortMode.NotSortable;
+            this.colFlutes.Width = 46;
             // 
             // colEffective
             // 
@@ -346,6 +356,7 @@
         private System.Windows.Forms.DataGridViewTextBoxColumn colNeckDia;
         private System.Windows.Forms.DataGridViewTextBoxColumn colCorner;
         private System.Windows.Forms.DataGridViewTextBoxColumn colFlute;
+        private System.Windows.Forms.DataGridViewTextBoxColumn colFlutes;
         private System.Windows.Forms.DataGridViewTextBoxColumn colEffective;
         private System.Windows.Forms.DataGridViewTextBoxColumn colSpeed;
         private System.Windows.Forms.DataGridViewTextBoxColumn colFeed;
