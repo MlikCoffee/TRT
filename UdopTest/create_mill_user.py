@@ -149,20 +149,43 @@ def main():
         p("[失败] 全部组合都建不出来 —— 说明 MILL_USER 模板不在模板部件里")
         return
 
-    # ---------- 3. 设 CAM API 退出名 ----------
+    # ---------- 3. 设 CAM API 退出名 + 「使用选定刀具」 ----------
     try:
         b = coll.CreateMillUserDefinedBuilder(op)
         try:
             b.EnvVarName = EXIT_NAME
         except Exception:
             b.SetEnvVarName(EXIT_NAME)
+
+        # 第 1 步：让它像原生工序一样「选刀具」
+        try:
+            b.SelectToolFlag = True
+        except Exception as e:
+            p("[提示] SelectToolFlag 设置失败: %s" % e)
+
         res = b.Commit()
         b.Destroy()
         if res is not None:
             op = res
-        p("[成功] CAM API 退出名 = %s" % EXIT_NAME)
+        p("[成功] CAM API 退出名 = %s   Use Selected Tool = True" % EXIT_NAME)
     except Exception as e:
         p("[失败] 设 EnvVarName: %s" % e)
+        p(traceback.format_exc())
+
+    # ---------- 3.5 进给率 / 转速（UF 参数，跟 TRT 一样） ----------
+    try:
+        import NXOpen.UF
+        uf = NXOpen.UF.UFSession.GetUFSession()
+        tag = op.Tag
+        uf.Param.SetDoubleValue(tag, NXOpen.UF.UFConstants.UF_PARAM_FEED_CUT, 1000.0)
+        uf.Param.SetDoubleValue(tag, NXOpen.UF.UFConstants.UF_PARAM_SPINDLE_RPM, 3000.0)
+        try:
+            uf.Param.SetDoubleValue(tag, NXOpen.UF.UFConstants.UF_PARAM_SPINDLE_RPM_TOG, 1.0)
+        except Exception:
+            pass
+        p("[成功] 进给=1000 转速=3000 已写入")
+    except Exception as e:
+        p("[失败] 设进给/转速: %s" % e)
         p(traceback.format_exc())
 
     # ---------- 4. 生成刀路 ----------
