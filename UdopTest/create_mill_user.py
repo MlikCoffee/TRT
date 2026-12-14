@@ -23,6 +23,24 @@ EXIT_NAME = "TRT_UDOP"        # 环境变量名（值 = DLL 路径，我们已�
 OP_NAME = "TRT_MILL_USER"     # 新工序的名字
 
 
+
+
+def to_list(coll):
+    """NX 的集合对象转成 python list（兼容多种方式）"""
+    try:
+        return list(coll)
+    except Exception:
+        pass
+    for m in ("ToArray", "GetContents"):
+        try:
+            r = getattr(coll, m)()
+            if r is not None:
+                return list(r)
+        except Exception:
+            pass
+    return []
+
+
 def main():
     session = NXOpen.Session.GetSession()
     lw = session.ListingWindow
@@ -45,7 +63,7 @@ def main():
         return
 
     coll = setup.CAMOperationCollection
-    groups = setup.CAMGroupCollection.ToArray()
+    groups = to_list(setup.CAMGroupCollection)
 
     # ---------- 1. 找父组 ----------
     p("=== 组清单 ===")
@@ -99,7 +117,7 @@ def main():
             op = coll.Create(
                 program, method, tool, geom,
                 tn, st,
-                NXOpen.CAM.OperationCollection.UseDefaultName.False,
+                NXOpen.CAM.OperationCollection.UseDefaultName.FalseValue,
                 OP_NAME)
 
             p("[成功] 创建工序: %s  type=%s subtype=%s" % (op.Name, tn, st))
