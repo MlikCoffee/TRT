@@ -10,4 +10,21 @@ TRT基本框架
  2.3 刀具库可直接添加刀槽，在TRT中调用刀具库刀具也一定在NX中生成刀具对应的刀槽
 3. 与NX共生
  3.1 TRT中可以直接创建和选择WORKPIECE和MCS坐标系,但MCS的修改只能在NX内部完成,TRT不参与MCS的修改.WORKPIECE则可以在TRT和NX中修改.
- 修改日期2026-12.01
+4. 探索方向（小方向，不是主线）
+ 4.1 目标：把 TRT 的自定义刀轨做成「NX 原生工序类型」——出现在「创建工序」列表里，有自己的对话框和参数，能重新生成刀路。
+      参照：SolidCAM 的 iMachining for NX（用西门子官方 API 集成，界面像 NX 原生工序）。
+ 4.2 已查到的 NX 机制（NX 2606 自带资料，2026-12-14）：
+   · UDOP（User Defined Operation）：「MILL_USER」工序 + 「CAM API 退出名（CAM API Exit Name）」填一个环境变量名，
+     该环境变量指向自己的 DLL
+   · 入口函数：udop(string)，purpose 有两种：
+       UF_UDOP_USER_PARAMS —— 让用户改参数（可弹自己的界面）
+       UF_UDOP_GENERATE    —— 生成刀路
+   · 刀路用 UF Path API 写：Ufs.Path.InitToolPath / CreateLinearMotion / CreateCircularMotion / EndToolPath
+   · 参数存工序：attribute（uf_attr）或用户定义对象（uf_udobj）
+   · 官方示例：UGOPEN\SampleNXOpenApplications\DotNet\CAM\create_UDOP.cs
+     头文件  ：UGOPEN\uf_udop.h
+   · 管理 API：NXOpen.CAM.MillUserDefined / MillUserDefinedBuilder（退出名 UserDefinedOprBuilder.EnvVarName）
+   · 要让工序类型出现在「创建工序」列表：靠模板部件（MACH\resource\template_part）里加/改模板
+ 4.3 现状对比：TRT 现在是「算点 → 写 CLSF → uf.Clsf.Import」——导入出来的哑工序，参数不存、不能重生成。
+ 4.4 目的不是复刻 iMachining，是研究「NX 如何接纳一个新工序类型」，以后用它承载 TRT 自己的策略。
+ 修改日期2026-12.01（2026-12-14 补第 4 节）
