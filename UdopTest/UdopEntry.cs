@@ -1,23 +1,29 @@
 using System;
 using NXOpen;
+using NXOpen.CAM;
 using NXOpen.UF;
 
 namespace TrtUdopTest
 {
     /// <summary>
-    /// TRT UDOP 最小试验（不碰 TRT 正式代码）。
+    /// TRT UDOP 试验 v2：**参数存在工序属性里，Generate 时读出来用**。
     ///
-    /// 结构与 NX 官方示例 UGOPEN\SampleNXOpenApplications\DotNet\CAM\create_UDOP.cs 一样，
-    /// 只是把刀路简化成 3 个点的折线：
+    /// 工序属性（在工序上，用 NXObject.SetAttribute 写）：
+    ///   TRT_LEN    (Real)    每条线的长度 mm，默认 20
+    ///   TRT_STEP   (Real)    两条线之间的间距 mm，默认 10
+    ///   TRT_PASSES (Integer) 画几条线，默认 1
     ///
-    ///   UserParams（用户参数） → 弹一个 NX 消息框，证明 NX 会调到这里
-    ///   Generate  （生成）     → 用 UF Path API 画一条 3 点刀路
+    /// Generate 时：先从工序读这三个属性 → 用 UF Path API 按参数画线。
+    /// 证明「参数存工序 + 重新生成能带出来」。
     ///
-    /// 参数怎么存（以后再做）：
-    ///   attribute（uf_attr）或 用户定义对象（uf_udobj）
+    /// UserParams：仍弹消息框（以后换成 TRT 的参数界面）。
     /// </summary>
     public class UdopEntry
     {
+        private const double DefLen = 20.0;
+        private const double DefStep = 10.0;
+        private const int DefPasses = 1;
+
         /// <summary>NX 调用的入口（purpose = UserParams / Generate）</summary>
         public static int udop(string inString)
         {
@@ -47,34 +53,99 @@ namespace TrtUdopTest
 
             if (purpose == UFUdop.Purpose.Generate)
             {
+                // ---------- ① 从工序属性读参数 ----------
+                double len = DefLen;
+                double step = DefStep;
+                int passes = DefPasses;
+                string info = "";
+
+                try
+                {
+                    info = TryReadParams(operName, ref len, ref step, ref passes);
+                }
+                catch (Exception ex)
+                {
+                    info = "(读参数失败: " + ex.Message + ")";
+                }
+
+                // ---------- ② 用 UF Path API 按参数画刀路 ----------
                 ufs.Path.InitToolPath(pathPtr);
 
-                UFPath.LinearMotion m = new UFPath.LinearMotion();
-                m.feed_value = 0;
-                m.type = UFPath.MotionType.MotionTypeCut;
-                m.feed_unit = UFPath.FeedUnit.FeedUnitNone;
-
-                double[] tAxis = { 0, 0, 1 };
-                double[] pos = { 0, 0, 0 };
-
-                m.tool_axis = tAxis;
-                m.position = pos;
-                ufs.Path.CreateLinearMotion(pathPtr, ref m);
-
-                m.position = new double[] { 20, 0, 0 };
-                ufs.Path.CreateLinearMotion(pathPtr, ref m);
-
-                m.position = new double[] { 20, 20, 0 };
-                ufs.Path.CreateLinearMotion(pathPtr, ref m);
+                for (int i = 0; i < passes; i++)
+                {
+                    double y = i * step;
+                    AddLine(ufs, pathPtr, 0, y, 0, len, y, 0);
+                }
 
                 ufs.Path.EndToolPath(pathPtr);
 
                 ui.NXMessageBox.Show("TRT UDOP",
                     NXMessageBox.DialogType.Information,
-                    "已生成 3 点刀路（工序: " + operName + "）");
+                    "已生成 " + passes + " 条线：长 " + len + "、间距 " + step
+                    + "（工序: " + operName + "）\n" + info);
             }
 
             return 0;
+        }
+
+        /// <summary>从工序属性读 TRT_LEN / TRT_STEP / TRT_PASSES</summary>
+        private static string TryReadParams(string operName, ref double len, ref double step, ref int passes)
+        {
+            Session sess = Session.GetSession();
+            Part work = sess.Parts.Work;
+            if (work == null) return "(没有工作部件)";
+
+            CAMSetup setup = work.CAMSetup;
+            if (setup == null) return "(没有 CAMSetup)";
+
+            NXObject obj = null;
+
+            // 先试 NX 给的「当前退出对象」
+            try
+            {
+                object exitObj = setup.GetCamExitObject();
+                obj = exitObj as NXObject;
+            }
+            catch { }
+
+            // 兜底：按工序名从集合里找
+            if (obj == null)
+            {
+                foreach (TaggedObject t in setup.CAMOperationCollection.ToArray())
+                {
+                    if (t is NXOpen.CAM.Operation op && op.Name == operName)
+                    {
+                        obj = op;
+                        break;
+                    }
+                }
+            }
+
+            if (obj == null) return "(找不到工序对象)";
+
+            string got = "";
+            try { len = obj.GetRealAttribute("TRT_LEN"); got += " LEN=" + len; } catch { }
+            try { step = obj.GetRealAttribute("TRT_STEP"); got += " STEP=" + step; } catch { }
+            try { passes = obj.GetIntegerAttribute("TRT_PASSES"); got += " PASSES=" + passes; } catch { }
+
+            return "读到的属性:" + (got.Length > 0 ? got : " (没有，用默认)");
+        }
+
+        /// <summary>两点直线运动（切削）</summary>
+        private static void AddLine(UFSession ufs, IntPtr pathPtr,
+            double x1, double y1, double z1, double x2, double y2, double z2)
+        {
+            UFPath.LinearMotion m = new UFPath.LinearMotion();
+            m.feed_value = 0;
+            m.type = UFPath.MotionType.MotionTypeCut;
+            m.feed_unit = UFPath.FeedUnit.FeedUnitNone;
+            m.tool_axis = new double[] { 0, 0, 1 };
+
+            m.position = new double[] { x1, y1, z1 };
+            ufs.Path.CreateLinearMotion(pathPtr, ref m);
+
+            m.position = new double[] { x2, y2, z2 };
+            ufs.Path.CreateLinearMotion(pathPtr, ref m);
         }
 
         public static int GetUnloadOption(string arg)
