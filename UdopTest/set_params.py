@@ -21,8 +21,8 @@ import traceback
 import NXOpen
 import NXOpen.CAM
 
-LEN = 50.0       # TRT_LEN
-STEP = 15.0      # TRT_STEP
+LEN = 500.0       # TRT_LEN
+STEP = 0.0      # TRT_STEP
 PASSES = 3       # TRT_PASSES
 
 
