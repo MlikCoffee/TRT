@@ -183,6 +183,25 @@ internal static class OpCreate
             return false;
         }
 
+        // ---- MILL_USER（用户定义铣）：设 CAM API 退出名 → 我们的 UDOP DLL ----
+        if (typeName == "generic_motion" && subtypeName == "MILL_USER")
+        {
+            try
+            {
+                NXOpen.CAM.MillUserDefinedBuilder ub =
+                    setup.CAMOperationCollection.CreateMillUserDefinedBuilder(newOp);
+                ub.EnvVarName = "TRT_UDOP";
+                NXObject res = ub.Commit();   // Commit 返回值必须接住
+                ub.Destroy();
+                if (res is NXOpen.CAM.Operation opAfter) newOp = opAfter;
+                log("[成功] MILL_USER：CAM API 退出名 = TRT_UDOP");
+            }
+            catch (Exception ex)
+            {
+                log("[警告] MILL_USER 设退出名失败: " + ex.Message);
+            }
+        }
+
         // ---- 切削面积（写在工序的 CutAreaGeometry 上）----
         // 注意：不要走 MILL_AREA 几何组那条路（CreateMillAreaGeomBuilder 会报
         //      「无法加载 DLL libuginit」，实测 2026-12-03）。
@@ -1050,7 +1069,12 @@ internal static class OpCreate
 
         if (builder == null)
         {
-            log("  [警告] 找不到该工序的 builder，每刀深度/进给率未设置");
+            // 没有专用 builder 的工序（如 MILL_USER 用户定义铣）：
+            // 用 FeedsBuilder 设进给 / 主轴转速（2026-12-15 实测）
+            bool fbOk = TryApplyFeedsBuilder(setup, op, st, log);
+            log(fbOk
+                ? "  [提示] 该工序无专用 builder（如 MILL_USER），已用 FeedsBuilder 设进给/转速"
+                : "  [警告] 找不到该工序的 builder，每刀深度/进给率未设置");
             return;
         }
 
@@ -1161,6 +1185,39 @@ internal static class OpCreate
 
         try { builder.GetType().GetMethod("Destroy", Type.EmptyTypes)?.Invoke(builder, null); }
         catch { }
+    }
+
+    /// <summary>
+    /// 用 FeedsBuilder 给「没有专用 builder」的工序（MILL_USER）设 进给 / 主轴转速。
+    /// 实测 2026-12-15：MillUserDefinedBuilder 自身没有 FeedsBuilder 属性，
+    /// 要走 CAMSetup.CreateFeedsBuilder([op]) → ObjectsFeedsBuilder.FeedsBuilder。
+    /// </summary>
+    private static bool TryApplyFeedsBuilder(CAMSetup setup, NXOpen.CAM.Operation op,
+        ToolpathSettings st, Action<string> log)
+    {
+        try
+        {
+            NXOpen.CAM.ObjectsFeedsBuilder b0 = setup.CreateFeedsBuilder(new NXOpen.CAM.CAMObject[] { op });
+            NXOpen.CAM.FeedsBuilder fb = b0.FeedsBuilder;
+
+            NXOpen.CAM.InheritableFeedBuilder cut = fb.FeedCutBuilder;
+            cut.Unit = NXOpen.CAM.FeedRateUnit.PerMinute;
+            cut.Value = (double)st.FeedRate;
+
+            fb.SpindleRpmToggle = 1;
+            fb.SpindleRpmBuilder.Value = (double)st.SpindleRpm;
+
+            b0.Commit();
+            b0.Destroy();
+
+            log($"  进给={(double)st.FeedRate} mm/min  转速={(double)st.SpindleRpm} rpm（FeedsBuilder）");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            log("  [警告] FeedsBuilder 设置进给/转速失败: " + ex.Message);
+            return false;
+        }
     }
 
     private static bool SetEnumProp(object obj, string propName, Type enumType, string enumName)

@@ -224,7 +224,7 @@ public sealed class OperationWindow : Form
         var g1 = Group("主要", 0, 0, 760, 120, out int t1);
         _txtName = new TextBox { Location = new Point(430, t1 + 4), Size = new Size(300, 28), Text = "TRT_OP" };
         _cmbType = new ComboBox { Location = new Point(430, t1 + 42), Size = new Size(300, 28), DropDownStyle = ComboBoxStyle.DropDownList };
-        _cmbType.Items.AddRange(new object[] { "平面铣", "型腔铣", "等高轮廓铣" });
+        _cmbType.Items.AddRange(new object[] { "平面铣", "型腔铣", "等高轮廓铣", "用户定义铣" });
         _cmbType.SelectedIndex = 0;
         g1.Controls.Add(RowLabel("工序名称", 12, t1));
         g1.Controls.Add(RowLabel("工序类型", 12, t1 + 38));

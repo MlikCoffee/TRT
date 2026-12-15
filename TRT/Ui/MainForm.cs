@@ -1149,6 +1149,7 @@ public sealed partial class MainForm : Form
         "平面铣" => ("mill_planar", "PLANAR_MILL"),
         "型腔铣" => ("mill_contour", "CAVITY_MILL"),
         "等高轮廓铣" => ("mill_contour", "ZLEVEL_PROFILE_STEEP"),
+        "用户定义铣" => ("generic_motion", "MILL_USER"),
         "曲面轮廓" => ("mill_contour", "AREA_MILL"),
         "孔铣" => ("mill_planar", "PLANAR_PROFILING"),
         _ => ("mill_planar", "PLANAR_MILL")
