@@ -177,11 +177,11 @@ def main():
     try:
         b0 = setup.CreateFeedsBuilder([op])
         fb = b0.FeedsBuilder
-        cut = fb.FeedCutBuilder()
+        cut = fb.FeedCutBuilder          # 属性，不是方法
         cut.Unit = NXOpen.CAM.FeedRateUnit.PerMinute
         cut.Value = 1000.0
-        fb.SpindleRpmToggle(1)
-        fb.SpindleRpmBuilder().Value = 3000.0
+        fb.SpindleRpmToggle = 1          # 属性（setter）
+        fb.SpindleRpmBuilder.Value = 3000.0
         b0.Commit()
         b0.Destroy()
         p("[成功] 进给=1000 mm/min 转速=3000 rpm 已写入（FeedsBuilder）")
