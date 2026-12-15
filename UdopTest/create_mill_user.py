@@ -173,17 +173,18 @@ def main():
         p("[失败] 设 EnvVarName: %s" % e)
         p(traceback.format_exc())
 
-    # ---------- 3.5 进给率 / 转速（UF 参数，跟 TRT 一样） ----------
+    # ---------- 3.5 进给率 / 转速（FeedsBuilder —— UF 参数写不进 MILL_USER） ----------
     try:
-        uf = NXOpen.UF.UFSession.GetUFSession()
-        tag = op.Tag
-        uf.Param.SetDoubleValue(tag, NXOpen.UF.UFConstants.UF_PARAM_FEED_CUT, 1000.0)
-        uf.Param.SetDoubleValue(tag, NXOpen.UF.UFConstants.UF_PARAM_SPINDLE_RPM, 3000.0)
-        try:
-            uf.Param.SetDoubleValue(tag, NXOpen.UF.UFConstants.UF_PARAM_SPINDLE_RPM_TOG, 1.0)
-        except Exception:
-            pass
-        p("[成功] 进给=1000 转速=3000 已写入")
+        b0 = setup.CreateFeedsBuilder([op])
+        fb = b0.FeedsBuilder
+        cut = fb.FeedCutBuilder()
+        cut.Unit = NXOpen.CAM.FeedRateUnit.PerMinute
+        cut.Value = 1000.0
+        fb.SpindleRpmToggle(1)
+        fb.SpindleRpmBuilder().Value = 3000.0
+        b0.Commit()
+        b0.Destroy()
+        p("[成功] 进给=1000 mm/min 转速=3000 rpm 已写入（FeedsBuilder）")
     except Exception as e:
         p("[失败] 设进给/转速: %s" % e)
         p(traceback.format_exc())
