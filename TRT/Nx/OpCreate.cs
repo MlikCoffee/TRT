@@ -208,24 +208,24 @@ internal static class OpCreate
         // 注意：不要走 MILL_AREA 几何组那条路（CreateMillAreaGeomBuilder 会报
         //      「无法加载 DLL libuginit」，实测 2026-12-03）。
         if (faceSets != null && faceSets.Count > 0)
-            AssignCutAreaOnOp(setup, part, newOp, faceSets, log);
+            AssignCutAreaOnOp(setup, part, ref newOp, faceSets, log);
 
         // ---- 平面铣：底面（面）→ CutAreaGeometry（平面铣的「指定底面」就是切削区域的面）----
         if (Convert.ToInt32(floorTag) != 0)
         {
             log("[平面铣] 底面：写入 CutAreaGeometry ...");
-            AssignCutAreaOnOp(setup, part, newOp, new List<Tag[]> { new[] { floorTag } }, log);
+            AssignCutAreaOnOp(setup, part, ref newOp, new List<Tag[]> { new[] { floorTag } }, log);
         }
 
         // ---- 平面铣：边界（曲线/边）→ PartBoundary ----
         if (boundaryTags != null && boundaryTags.Length > 0)
-            AssignPlanarBoundary(setup, newOp, boundaryTags, log);
+            AssignPlanarBoundary(setup, ref newOp, boundaryTags, log);
 
         // ---- 应用切削参数 ----
         if (settings != null)
         {
             ApplyParameters(newOp, settings, log);
-            ApplyFeedsAndDepth(setup, newOp, settings, log);
+            ApplyFeedsAndDepth(setup, ref newOp, settings, log);
         }
 
 
@@ -711,7 +711,7 @@ internal static class OpCreate
     ///   BoundarySet.AppendCurves(NXObject[] curves, Point3d pickPoint, Matrix3x3 matrix)
     ///   BoundaryPlanarMill.BoundaryList.Append(set)   ← 加进边界列表
     /// </summary>
-    private static void AssignPlanarBoundary(CAMSetup setup, NXOpen.CAM.Operation op,
+    private static void AssignPlanarBoundary(CAMSetup setup, ref NXOpen.CAM.Operation op,
         Tag[] boundaryTags, Action<string> log)
     {
         object? builder = null;
@@ -765,8 +765,9 @@ internal static class OpCreate
             if (pb.BoundaryList.Length == before)
                 pb.BoundaryList.Append(bs);
 
-            builder.GetType().GetMethod("Commit", Type.EmptyTypes)?.Invoke(builder, null);
+            object? committed = builder.GetType().GetMethod("Commit", Type.EmptyTypes)?.Invoke(builder, null);
             builder.GetType().GetMethod("Destroy", Type.EmptyTypes)?.Invoke(builder, null);
+            if (committed is NXOpen.CAM.Operation opAfter) op = opAfter;
 
             log($"  [平面铣] 边界已写入：{curves.Count} 条曲线/边（开放 / 内侧 / 接触）");
         }
@@ -793,17 +794,18 @@ internal static class OpCreate
     /// 注意：**不要**改用 MILL_AREA 几何组（CreateMillAreaGeomBuilder），
     ///      那条路在 Remoting 环境下会报「无法加载 DLL libuginit」。
     /// </summary>
-    private static void AssignCutAreaOnOp(CAMSetup setup, Part work, NXOpen.CAM.Operation op,
+    private static void AssignCutAreaOnOp(CAMSetup setup, Part work, ref NXOpen.CAM.Operation op,
                                           List<Tag[]> faceSets, Action<string> log)
     {
         object? builder = null;
+        NXOpen.CAM.Operation opLocal = op;   // lambda 里不能用 ref 参数，先拷一份
         Func<object>[] factories =
         {
-            () => setup.CAMOperationCollection.CreateCavityMillingBuilder(op),
-            () => setup.CAMOperationCollection.CreateZlevelMillingBuilder(op),
-            () => setup.CAMOperationCollection.CreatePlanarMillingBuilder(op),
-            () => setup.CAMOperationCollection.CreateSurfaceContourBuilder(op),
-            () => setup.CAMOperationCollection.CreateFaceMillingBuilder(op)
+            () => setup.CAMOperationCollection.CreateCavityMillingBuilder(opLocal),
+            () => setup.CAMOperationCollection.CreateZlevelMillingBuilder(opLocal),
+            () => setup.CAMOperationCollection.CreatePlanarMillingBuilder(opLocal),
+            () => setup.CAMOperationCollection.CreateSurfaceContourBuilder(opLocal),
+            () => setup.CAMOperationCollection.CreateFaceMillingBuilder(opLocal)
         };
 
         foreach (Func<object> f in factories)
@@ -890,8 +892,9 @@ internal static class OpCreate
                     log($"    切削面积 集{appended}: {objs.Count} 个面");
                 }
 
-                builder.GetType().GetMethod("Commit", Type.EmptyTypes)?.Invoke(builder, null);
+                object? committed1 = builder.GetType().GetMethod("Commit", Type.EmptyTypes)?.Invoke(builder, null);
                 builder.GetType().GetMethod("Destroy", Type.EmptyTypes)?.Invoke(builder, null);
+                if (committed1 is NXOpen.CAM.Operation opAfter) op = opAfter;
 
                 log($"  已设置切削面积: {appended} 个面（AppendGeometrySet 方式）");
                 return;
@@ -982,6 +985,7 @@ internal static class OpCreate
                                          .GetMethod("Commit", Type.EmptyTypes)
                                          ?.Invoke(builder, null) as NXObject;
             builder.GetType().GetMethod("Destroy", Type.EmptyTypes)?.Invoke(builder, null);
+            if (committed is NXOpen.CAM.Operation opAfter2) op = opAfter2;
 
             log($"  已设置切削面积: {setsDone} 个集 / {facesDone} 个面");
         }
@@ -1131,18 +1135,19 @@ internal static class OpCreate
         return area;
     }
 
-    private static void ApplyFeedsAndDepth(CAMSetup setup, NXOpen.CAM.Operation op,
+    private static void ApplyFeedsAndDepth(CAMSetup setup, ref NXOpen.CAM.Operation op,
                                            ToolpathSettings st, Action<string> log)
     {
         object? builder = null;
+        NXOpen.CAM.Operation opLocal = op;   // lambda 里不能用 ref 参数，先拷一份
         Func<object>[] factories =
         {
-            () => setup.CAMOperationCollection.CreateCavityMillingBuilder(op),
-            () => setup.CAMOperationCollection.CreatePlanarMillingBuilder(op),
-            () => setup.CAMOperationCollection.CreateZlevelMillingBuilder(op),
-            () => setup.CAMOperationCollection.CreateSurfaceContourBuilder(op),
-            () => setup.CAMOperationCollection.CreateFaceMillingBuilder(op),
-            () => setup.CAMOperationCollection.CreateHoleDrillingBuilder(op)
+            () => setup.CAMOperationCollection.CreateCavityMillingBuilder(opLocal),
+            () => setup.CAMOperationCollection.CreatePlanarMillingBuilder(opLocal),
+            () => setup.CAMOperationCollection.CreateZlevelMillingBuilder(opLocal),
+            () => setup.CAMOperationCollection.CreateSurfaceContourBuilder(opLocal),
+            () => setup.CAMOperationCollection.CreateFaceMillingBuilder(opLocal),
+            () => setup.CAMOperationCollection.CreateHoleDrillingBuilder(opLocal)
         };
 
         foreach (Func<object> f in factories)
@@ -1159,7 +1164,7 @@ internal static class OpCreate
         {
             // 没有专用 builder 的工序（如 MILL_USER 用户定义铣）：
             // 用 FeedsBuilder 设进给 / 主轴转速（2026-12-15 实测）
-            bool fbOk = TryApplyFeedsBuilder(setup, op, st, log);
+            bool fbOk = TryApplyFeedsBuilder(setup, ref op, st, log);
             log(fbOk
                 ? "  [提示] 该工序无专用 builder（如 MILL_USER），已用 FeedsBuilder 设进给/转速"
                 : "  [警告] 找不到该工序的 builder，每刀深度/进给率未设置");
@@ -1268,7 +1273,11 @@ internal static class OpCreate
             log($"  [警告] 步距设置未生效（{st.StepoverType}）");
         }
 
-        try { builder.GetType().GetMethod("Commit", Type.EmptyTypes)?.Invoke(builder, null); }
+        try
+        {
+            object? committed = builder.GetType().GetMethod("Commit", Type.EmptyTypes)?.Invoke(builder, null);
+            if (committed is NXOpen.CAM.Operation opAfter) op = opAfter;
+        }
         catch (Exception ex) { log("  [警告] builder 提交失败: " + ex.Message); }
 
         try { builder.GetType().GetMethod("Destroy", Type.EmptyTypes)?.Invoke(builder, null); }
@@ -1280,7 +1289,7 @@ internal static class OpCreate
     /// 实测 2026-12-15：MillUserDefinedBuilder 自身没有 FeedsBuilder 属性，
     /// 要走 CAMSetup.CreateFeedsBuilder([op]) → ObjectsFeedsBuilder.FeedsBuilder。
     /// </summary>
-    private static bool TryApplyFeedsBuilder(CAMSetup setup, NXOpen.CAM.Operation op,
+    private static bool TryApplyFeedsBuilder(CAMSetup setup, ref NXOpen.CAM.Operation op,
         ToolpathSettings st, Action<string> log)
     {
         try
@@ -1295,8 +1304,9 @@ internal static class OpCreate
             fb.SpindleRpmToggle = 1;
             fb.SpindleRpmBuilder.Value = (double)st.SpindleRpm;
 
-            b0.Commit();
+            NXObject committed = b0.Commit();
             b0.Destroy();
+            if (committed is NXOpen.CAM.Operation opAfter) op = opAfter;
 
             log($"  进给={(double)st.FeedRate} mm/min  转速={(double)st.SpindleRpm} rpm（FeedsBuilder）");
             return true;
