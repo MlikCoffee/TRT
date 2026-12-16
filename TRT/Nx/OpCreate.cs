@@ -23,7 +23,9 @@ internal static class OpCreate
                               bool skipGenerate = false,
                               List<Tag[]>? faceSets = null,
                               Tag blankTag = default,
-                              Tag checkTag = default)
+                              Tag checkTag = default,
+                              Tag[]? boundaryTags = null,
+                              Tag floorTag = default)
     {
         _sess = session;    // 后面所有方法统一用这个，别用静态 GetSession()
 
@@ -207,6 +209,17 @@ internal static class OpCreate
         //      「无法加载 DLL libuginit」，实测 2026-12-03）。
         if (faceSets != null && faceSets.Count > 0)
             AssignCutAreaOnOp(setup, part, newOp, faceSets, log);
+
+        // ---- 平面铣：底面（面）→ CutAreaGeometry（平面铣的「指定底面」就是切削区域的面）----
+        if (Convert.ToInt32(floorTag) != 0)
+        {
+            log("[平面铣] 底面：写入 CutAreaGeometry ...");
+            AssignCutAreaOnOp(setup, part, newOp, new List<Tag[]> { new[] { floorTag } }, log);
+        }
+
+        // ---- 平面铣：边界（曲线/边）→ PartBoundary ----
+        if (boundaryTags != null && boundaryTags.Length > 0)
+            log($"[平面铣] 边界：已选 {boundaryTags.Length} 条曲线/边 —— 写入 PartBoundary 还没接（下一步）");
 
         // ---- 应用切削参数 ----
         if (settings != null)

@@ -40,6 +40,14 @@ public sealed class OperationWindow : Form
     private DataGridView _gridSets = null!;
     private Label _lblBlank = null!, _lblCheck = null!;
 
+    // 平面铣专用：边界（曲线/边）+ 底面（面）
+    private Label _lblBoundary = null!, _lblFloor = null!;
+    private Panel? _geoPage;
+    private string _blankText = "", _checkText = "";
+    private string _boundaryText = "", _floorText = "";
+    private NXOpen.Tag[] _boundaryTags = Array.Empty<NXOpen.Tag>();
+    private NXOpen.Tag _floorTag;
+
     private NXOpen.Tag _blankTag, _checkTag;
 
     /// <summary>切削面积的所有「集」，每个元素是一组面的 Tag</summary>
@@ -58,6 +66,12 @@ public sealed class OperationWindow : Form
 
     /// <summary>请求在 NX 里选择检查体</summary>
     public event EventHandler? CheckSelectRequested;
+
+    /// <summary>请求在 NX 里选择边界（曲线/边）</summary>
+    public event EventHandler? BoundarySelectRequested;
+
+    /// <summary>请求在 NX 里选择底面（面）</summary>
+    public event EventHandler? FloorSelectRequested;
 
     /// <summary>点了「应用」（不关窗口，只创建）</summary>
     public event EventHandler? ApplyRequested;
@@ -133,6 +147,8 @@ public sealed class OperationWindow : Form
             LastCutSets = new List<NXOpen.Tag[]>(_cutSets);
             LastBlankTag = _blankTag;
             LastCheckTag = _checkTag;
+            LastBoundaryTags = _boundaryTags;
+            LastFloorTag = _floorTag;
             DialogResult = DialogResult.OK;
             Close();
         };
@@ -142,6 +158,8 @@ public sealed class OperationWindow : Form
             LastCutSets = new List<NXOpen.Tag[]>(_cutSets);
             LastBlankTag = _blankTag;
             LastCheckTag = _checkTag;
+            LastBoundaryTags = _boundaryTags;
+            LastFloorTag = _floorTag;
             ApplyRequested?.Invoke(this, EventArgs.Empty);
         };
         btnCancel.Click += (_, _) => { DialogResult = DialogResult.Cancel; Close(); };
@@ -226,6 +244,8 @@ public sealed class OperationWindow : Form
         _cmbType = new ComboBox { Location = new Point(430, t1 + 42), Size = new Size(300, 28), DropDownStyle = ComboBoxStyle.DropDownList };
         _cmbType.Items.AddRange(new object[] { "平面铣", "型腔铣", "等高轮廓铣", "用户定义铣" });
         _cmbType.SelectedIndex = 0;
+        // 工序类型变了 → 几何体页跟着变（平面铣：边界+底面；型腔/等高：切削区域）
+        _cmbType.SelectedIndexChanged += (_, _) => RebuildGeometryPage();
         g1.Controls.Add(RowLabel("工序名称", 12, t1));
         g1.Controls.Add(RowLabel("工序类型", 12, t1 + 38));
         g1.Controls.Add(_txtName);
@@ -281,83 +301,174 @@ public sealed class OperationWindow : Form
 
     private Panel BuildGeometryPage()
     {
-        var page = new Panel { BackColor = Theme.WindowBg };
+        _geoPage = new Panel { BackColor = Theme.WindowBg };
+        RebuildGeometryPage();
+        return _geoPage;
+    }
 
-        var g = Group("几何体", 0, 0, 760, 470, out int t);
+    private string SelectedOperationType => _cmbType?.SelectedItem?.ToString() ?? "平面铣";
+
+    /// <summary>
+    /// 按当前「工序类型」重建几何体页。
+    ///   · 平面铣        → 部件、边界（曲线/边）、底面（面）、毛坯、检查体
+    ///   · 型腔铣/等高/… → 部件、毛坯、检查体、切削面积（集列表）
+    /// </summary>
+    private void RebuildGeometryPage()
+    {
+        if (_geoPage == null) return;
+
+        string opType = SelectedOperationType;
+        bool isPlanar = opType == "平面铣";
+
+        _geoPage.SuspendLayout();
+        _geoPage.Controls.Clear();
+
+        _lblBody = null!;
+        _lblBlank = null!;
+        _lblCheck = null!;
+        _lblBoundary = null!;
+        _lblFloor = null!;
+        _gridSets = null!;
+
+        var g = Group(isPlanar ? "几何体（平面铣）" : "几何体", 0, 0, 760, 470, out int t);
 
         // ---- 部件 ----
-        _lblBody = MakeSlot(t);
-        var b1 = MakePickButton(t, "选择");
+        int y = t;
+        _lblBody = MakeSlot(y);
+        var b1 = MakePickButton(y, "选择");
         b1.Click += (_, _) => BodySelectRequested?.Invoke(this, EventArgs.Empty);
-        g.Controls.Add(RowLabel("部件", 12, t));
+        g.Controls.Add(RowLabel("部件", 12, y));
         g.Controls.Add(_lblBody);
         g.Controls.Add(b1);
+        if (!string.IsNullOrEmpty(_bodyText))
+        {
+            _lblBody.Text = _bodyText;
+            _lblBody.ForeColor = Theme.Text;
+        }
+        y += 46;
+
+        if (isPlanar)
+        {
+            // ---- 边界（曲线/边）----
+            _lblBoundary = MakeSlot(y);
+            var bb = MakePickButton(y, "选择");
+            bb.Click += (_, _) => BoundarySelectRequested?.Invoke(this, EventArgs.Empty);
+            g.Controls.Add(RowLabel("边界（曲线）", 12, y));
+            g.Controls.Add(_lblBoundary);
+            g.Controls.Add(bb);
+            if (!string.IsNullOrEmpty(_boundaryText))
+            {
+                _lblBoundary.Text = _boundaryText;
+                _lblBoundary.ForeColor = Theme.Text;
+            }
+            y += 46;
+
+            // ---- 底面（面）----
+            _lblFloor = MakeSlot(y);
+            var bf = MakePickButton(y, "选择");
+            bf.Click += (_, _) => FloorSelectRequested?.Invoke(this, EventArgs.Empty);
+            g.Controls.Add(RowLabel("底面（面）", 12, y));
+            g.Controls.Add(_lblFloor);
+            g.Controls.Add(bf);
+            if (!string.IsNullOrEmpty(_floorText))
+            {
+                _lblFloor.Text = _floorText;
+                _lblFloor.ForeColor = Theme.Text;
+            }
+            y += 46;
+        }
 
         // ---- 毛坯 ----
-        int y = t + 46;
         _lblBlank = MakeSlot(y);
         var b2 = MakePickButton(y, "选择");
         b2.Click += (_, _) => BlankSelectRequested?.Invoke(this, EventArgs.Empty);
         g.Controls.Add(RowLabel("毛坯", 12, y));
         g.Controls.Add(_lblBlank);
         g.Controls.Add(b2);
+        if (!string.IsNullOrEmpty(_blankText))
+        {
+            _lblBlank.Text = _blankText;
+            _lblBlank.ForeColor = Theme.Text;
+        }
+        y += 46;
 
         // ---- 检查体 ----
-        y += 46;
         _lblCheck = MakeSlot(y);
         var b3 = MakePickButton(y, "选择");
         b3.Click += (_, _) => CheckSelectRequested?.Invoke(this, EventArgs.Empty);
         g.Controls.Add(RowLabel("检查体", 12, y));
         g.Controls.Add(_lblCheck);
         g.Controls.Add(b3);
-
-        // ---- 切削面积（集列表）----
-        y += 56;
-        g.Controls.Add(RowLabel("切削面积", 12, y));
-
-        _gridSets = new DataGridView
+        if (!string.IsNullOrEmpty(_checkText))
         {
-            Location = new Point(150, y),
-            Size = new Size(430, 130),
-            AllowUserToAddRows = false,
-            AllowUserToDeleteRows = false,
-            RowHeadersVisible = false,
-            ReadOnly = true,
-            MultiSelect = false,
-            SelectionMode = DataGridViewSelectionMode.FullRowSelect,
-            BackgroundColor = Color.White,
-            BorderStyle = BorderStyle.FixedSingle,
-            AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill
-        };
-        _gridSets.Columns.Add("cSet", "集");
-        _gridSets.Columns.Add("cCount", "项数");
-        _gridSets.Columns[0].FillWeight = 40;
-        _gridSets.Columns[1].FillWeight = 60;
-        g.Controls.Add(_gridSets);
+            _lblCheck.Text = _checkText;
+            _lblCheck.ForeColor = Theme.Text;
+        }
+        y += 56;
 
-        var btnAdd = new Button { Text = "添加集", Location = new Point(590, y), Size = new Size(80, 30), UseVisualStyleBackColor = true };
-        btnAdd.Click += (_, _) => FacesSelectRequested?.Invoke(this, EventArgs.Empty);
+        int tipY;
+        if (!isPlanar)
+        {
+            // ---- 切削面积/切削区域（集列表）----
+            g.Controls.Add(RowLabel("切削面积", 12, y));
 
-        var btnDel = new Button { Text = "删除集", Location = new Point(590, y + 36), Size = new Size(80, 30), UseVisualStyleBackColor = true };
-        btnDel.Click += (_, _) => RemoveSelectedSet();
+            _gridSets = new DataGridView
+            {
+                Location = new Point(150, y),
+                Size = new Size(430, 130),
+                AllowUserToAddRows = false,
+                AllowUserToDeleteRows = false,
+                RowHeadersVisible = false,
+                ReadOnly = true,
+                MultiSelect = false,
+                SelectionMode = DataGridViewSelectionMode.FullRowSelect,
+                BackgroundColor = Color.White,
+                BorderStyle = BorderStyle.FixedSingle,
+                AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill
+            };
+            _gridSets.Columns.Add("cSet", "集");
+            _gridSets.Columns.Add("cCount", "项数");
+            _gridSets.Columns[0].FillWeight = 40;
+            _gridSets.Columns[1].FillWeight = 60;
+            g.Controls.Add(_gridSets);
+            RefreshSets();
 
-        g.Controls.Add(btnAdd);
-        g.Controls.Add(btnDel);
+            var btnAdd = new Button { Text = "添加集", Location = new Point(590, y), Size = new Size(80, 30), UseVisualStyleBackColor = true };
+            btnAdd.Click += (_, _) => FacesSelectRequested?.Invoke(this, EventArgs.Empty);
+
+            var btnDel = new Button { Text = "删除集", Location = new Point(590, y + 36), Size = new Size(80, 30), UseVisualStyleBackColor = true };
+            btnDel.Click += (_, _) => RemoveSelectedSet();
+
+            g.Controls.Add(btnAdd);
+            g.Controls.Add(btnDel);
+            tipY = y + 140;
+        }
+        else
+        {
+            tipY = y + 10;
+        }
 
         var tip = new Label
         {
-            Text = "部件：只能选实体，赋给 WORKPIECE\r\n" +
-                   "毛坯：不选则自动块（四周 5mm）\r\n" +
-                   "检查体：避让几何，可不选\r\n" +
-                   "切削面积：每个「集」是一组面",
+            Text = isPlanar
+                ? "平面铣：\r\n" +
+                  "  部件：选实体\r\n" +
+                  "  边界：选曲线 / 边（要加工的轮廓）\r\n" +
+                  "  底面：选一个面（决定 Z 深度）\r\n" +
+                  "  毛坯：不选则自动块（四周 5mm）\r\n" +
+                  "  检查体：避让几何，可不选"
+                : "部件：只能选实体，赋给 WORKPIECE\r\n" +
+                  "毛坯：不选则自动块（四周 5mm）\r\n" +
+                  "检查体：避让几何，可不选\r\n" +
+                  "切削面积：每个「集」是一组面",
             AutoSize = true,
-            Location = new Point(12, y + 140),
+            Location = new Point(12, tipY),
             ForeColor = Theme.TextMuted
         };
         g.Controls.Add(tip);
 
-        page.Controls.Add(g);
-        return page;
+        _geoPage.Controls.Add(g);
+        _geoPage.ResumeLayout();
     }
 
     /// <summary>一行里用来显示"已选择 xxx"的文本框样式标签</summary>
@@ -385,17 +496,39 @@ public sealed class OperationWindow : Form
     public void SetBlank(NXOpen.Tag tag, string text)
     {
         _blankTag = tag;
-        _lblBlank.Text = text;
-        _lblBlank.ForeColor = Theme.Text;
+        _blankText = text;
+        if (_lblBlank != null) { _lblBlank.Text = text; _lblBlank.ForeColor = Theme.Text; }
     }
 
     /// <summary>回填检查体</summary>
     public void SetCheck(NXOpen.Tag tag, string text)
     {
         _checkTag = tag;
-        _lblCheck.Text = text;
-        _lblCheck.ForeColor = Theme.Text;
+        _checkText = text;
+        if (_lblCheck != null) { _lblCheck.Text = text; _lblCheck.ForeColor = Theme.Text; }
     }
+
+    /// <summary>回填边界（曲线/边）</summary>
+    public void SetBoundary(NXOpen.Tag[] tags, string text)
+    {
+        _boundaryTags = tags ?? Array.Empty<NXOpen.Tag>();
+        _boundaryText = text;
+        if (_lblBoundary != null) { _lblBoundary.Text = text; _lblBoundary.ForeColor = Theme.Text; }
+    }
+
+    /// <summary>回填底面（面）</summary>
+    public void SetFloor(NXOpen.Tag tag, string text)
+    {
+        _floorTag = tag;
+        _floorText = text;
+        if (_lblFloor != null) { _lblFloor.Text = text; _lblFloor.ForeColor = Theme.Text; }
+    }
+
+    /// <summary>边界（平面铣）—— 窗口关闭后仍可用</summary>
+    public NXOpen.Tag[] LastBoundaryTags { get; private set; } = Array.Empty<NXOpen.Tag>();
+
+    /// <summary>底面（平面铣）—— Tag</summary>
+    public NXOpen.Tag LastFloorTag { get; private set; }
 
     /// <summary>毛坯 Tag（窗口关闭后仍可用）</summary>
     public NXOpen.Tag LastBlankTag { get; private set; }

@@ -320,7 +320,10 @@ public sealed partial class MainForm : Form
         w.BlankSelectRequested += async (_, _) => await PickForOpWindow("blank");
         w.CheckSelectRequested += async (_, _) => await PickForOpWindow("check");
         w.FacesSelectRequested += async (_, _) => await PickForOpWindow("area");
-        w.ApplyRequested += async (_, _) => await CreateFromOpWindow(w.LastSettings, w.LastCutSets, w.LastBlankTag, w.LastCheckTag);
+        w.BoundarySelectRequested += async (_, _) => await PickForOpWindow("boundary");
+        w.FloorSelectRequested += async (_, _) => await PickForOpWindow("floor");
+        w.ApplyRequested += async (_, _) => await CreateFromOpWindow(w.LastSettings, w.LastCutSets,
+            w.LastBlankTag, w.LastCheckTag, w.LastBoundaryTags, w.LastFloorTag);
 
         w.FormClosed += async (_, _) =>
         {
@@ -328,8 +331,10 @@ public sealed partial class MainForm : Form
             List<Tag[]> sets = w.LastCutSets;
             Tag bTag = w.LastBlankTag;
             Tag cTag = w.LastCheckTag;
+            Tag[] bndTags = w.LastBoundaryTags;
+            Tag flrTag = w.LastFloorTag;
             if (w.DialogResult == DialogResult.OK && st != null)
-                await CreateFromOpWindow(st, sets, bTag, cTag);
+                await CreateFromOpWindow(st, sets, bTag, cTag, bndTags, flrTag);
 
             _opWindow = null;
         };
@@ -356,24 +361,36 @@ public sealed partial class MainForm : Form
             NXOpen.UF.UFConstants.UF_UI_SEL_FEATURE_BODY)
     };
 
+    /// <summary>边的选择掩码：类型=实体(70)，子类型=边(3)，实体子类型=任意边</summary>
+    private static NXOpen.Selection.MaskTriple[] EdgeMask() => new[]
+    {
+        new NXOpen.Selection.MaskTriple(
+            NXOpen.UF.UFConstants.UF_solid_type,
+            NXOpen.UF.UFConstants.UF_solid_edge_subtype,
+            NXOpen.UF.UFConstants.UF_UI_SEL_FEATURE_ANY_EDGE)
+    };
+
     /// <summary>在 NX 里选对象，结果回填到工序窗口</summary>
     private async Task PickForOpWindow(string kind)
     {
         if (_session == null) { Log("请先连接 NX。"); return; }
         if (_busy) return;
 
-        bool isFace = kind == "area";
+        bool isFace = kind == "area" || kind == "floor";
+        bool isBoundary = kind == "boundary";
 
         string label = kind switch
         {
             "body" => "部件",
             "blank" => "毛坯",
             "check" => "检查体",
+            "boundary" => "边界（曲线/边）",
+            "floor" => "底面（面）",
             _ => "切削面积"
         };
 
         SetBusy(true, $"NX 状态：请选择{label} ...");
-        Log($"请在 NX 图形窗口中选择{label}{(isFace ? "的面" : "（实体）")} ...");
+        Log($"请在 NX 图形窗口中选择{label}{(isBoundary ? "（边/曲线）" : isFace ? "的面" : "（实体）")} ...");
 
         try
         {
@@ -381,6 +398,15 @@ public sealed partial class MainForm : Form
             {
                 UI ui = NxRemoting.Ui!;
                 var scope = NXOpen.Selection.SelectionScope.WorkPart;
+
+                if (isBoundary)
+                {
+                    NXObject[]? bObjs = null;
+                    ui.SelectionManager.SelectObjects($"选择{label}", $"选择{label}", scope,
+                        NXOpen.Selection.SelectionAction.ClearAndEnableSpecific,
+                        false, false, EdgeMask(), out bObjs);
+                    return bObjs;
+                }
 
                 if (!isFace)
                 {
@@ -405,6 +431,23 @@ public sealed partial class MainForm : Form
             {
                 _opWindow?.AddCutSet(picked.Select(o => o.Tag).ToArray());
                 Log($"已添加切削面积集: {picked.Length} 个面");
+                return;
+            }
+
+            if (kind == "boundary")
+            {
+                Tag[] bndTags = picked.Select(o => o.Tag).ToArray();
+                _opWindow?.SetBoundary(bndTags, $"已选 {bndTags.Length} 条曲线/边");
+                Log($"已选择边界: {bndTags.Length} 条曲线/边");
+                return;
+            }
+
+            if (kind == "floor")
+            {
+                Tag ftag = picked[0].Tag;
+                string ftxt = $"{picked[0].GetType().Name} #{ftag}";
+                _opWindow?.SetFloor(ftag, ftxt);
+                Log($"已选择底面: {ftxt}");
                 return;
             }
 
@@ -441,7 +484,8 @@ public sealed partial class MainForm : Form
 
     /// <summary>用工序窗口的参数真正创建工序</summary>
     private async Task CreateFromOpWindow(ToolpathSettings? st, List<Tag[]>? cutSets,
-                                          Tag blankTag, Tag checkTag)
+                                          Tag blankTag, Tag checkTag,
+                                          Tag[]? boundaryTags = null, Tag floorTag = default)
     {
         if (st == null) return;
         if (_session == null) { Log("请先连接 NX。"); return; }
@@ -464,7 +508,9 @@ public sealed partial class MainForm : Form
                 if (work == null) { Log("[失败] NX 里没有打开的部件"); return false; }
 
                return OpCreate.OnPart(session, work, typeName, subtypeName, st.OperationName,
-                    st.ToolName, st, body, Log, false, false, faces);
+                    st.ToolName, st, body, Log, false, false, faces,
+                    blankTag: blankTag, checkTag: checkTag,
+                    boundaryTags: boundaryTags, floorTag: floorTag);
             });
 
             if (!ok)
