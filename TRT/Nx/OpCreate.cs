@@ -219,7 +219,7 @@ internal static class OpCreate
 
         // ---- 平面铣：边界（曲线/边）→ PartBoundary ----
         if (boundaryTags != null && boundaryTags.Length > 0)
-            log($"[平面铣] 边界：已选 {boundaryTags.Length} 条曲线/边 —— 写入 PartBoundary 还没接（下一步）");
+            AssignPlanarBoundary(setup, newOp, boundaryTags, log);
 
         // ---- 应用切削参数 ----
         if (settings != null)
@@ -700,6 +700,81 @@ internal static class OpCreate
         log($"  侧壁余量={(double)st.StockSide}  底面余量={(double)st.StockFloor}  步距={(double)st.Stepover}");
         log($"  每刀深={(double)st.DepthPerCut}  进给={(double)st.FeedRate}  转速={(double)st.SpindleRpm}");
         log($"  写入成功 {ok} 项" + (fail > 0 ? $"，失败 {fail} 项" : ""));
+    }
+
+    /// <summary>
+    /// 平面铣：把用户选的边/曲线写进「部件边界」(PartBoundary)。
+    ///
+    /// API（NX 2606，反射确认）：
+    ///   PlanarMillingBuilder.PartBoundary → BoundaryPlanarMill
+    ///   BoundaryPlanarMill.CreateBoundarySetPlanarMill() → BoundarySetPlanarMill
+    ///   BoundarySet.AppendCurves(NXObject[] curves, Point3d pickPoint, Matrix3x3 matrix)
+    ///   BoundaryPlanarMill.BoundaryList.Append(set)   ← 加进边界列表
+    /// </summary>
+    private static void AssignPlanarBoundary(CAMSetup setup, NXOpen.CAM.Operation op,
+        Tag[] boundaryTags, Action<string> log)
+    {
+        object? builder = null;
+        try { builder = setup.CAMOperationCollection.CreatePlanarMillingBuilder(op); } catch { }
+        if (builder == null)
+        {
+            log("  [警告] 取不到 PlanarMillingBuilder，边界未写入");
+            return;
+        }
+
+        try
+        {
+            var curves = new List<NXObject>();
+            foreach (Tag t in boundaryTags)
+            {
+                TaggedObject? o = null;
+                try { o = Sess.GetObjectManager().GetTaggedObject(t); } catch { }
+                if (o is NXObject nx) curves.Add(nx);
+            }
+            if (curves.Count == 0)
+            {
+                log("  [警告] 边界：Tag 没解析出曲线/边");
+                return;
+            }
+
+            var pb = GetProp(builder, "PartBoundary") as BoundaryPlanarMill;
+            if (pb == null)
+            {
+                log("  [警告] 平面铣没有 PartBoundary");
+                return;
+            }
+
+            int before = pb.BoundaryList.Length;
+            BoundarySetPlanarMill bs = pb.CreateBoundarySetPlanarMill();
+            bs.BoundaryType = BoundarySet.BoundaryTypes.Open;
+            bs.ToolSide = BoundarySet.ToolSideTypes.InsideOrLeft;
+            bs.ToolPosition = BoundarySet.ToolPositionTypes.Contact;
+            bs.PlaneType = BoundarySet.PlaneTypes.Automatic;
+
+            // 拾取点：第一条边的中点
+            var pick = new Point3d(0, 0, 0);
+            if (curves[0] is Edge e)
+            {
+                e.GetVertices(out Point3d v1, out Point3d v2);
+                pick = new Point3d((v1.X + v2.X) / 2, (v1.Y + v2.Y) / 2, (v1.Z + v2.Z) / 2);
+            }
+            var m = new Matrix3x3 { Xx = 1.0, Yy = 1.0, Zz = 1.0 };
+
+            bs.AppendCurves(curves.ToArray(), pick, m);
+
+            if (pb.BoundaryList.Length == before)
+                pb.BoundaryList.Append(bs);
+
+            builder.GetType().GetMethod("Commit", Type.EmptyTypes)?.Invoke(builder, null);
+            builder.GetType().GetMethod("Destroy", Type.EmptyTypes)?.Invoke(builder, null);
+
+            log($"  [平面铣] 边界已写入：{curves.Count} 条曲线/边（开放 / 内侧 / 接触）");
+        }
+        catch (Exception ex)
+        {
+            log("  [警告] 写平面铣边界失败: " + ex.Message);
+            try { builder.GetType().GetMethod("Destroy", Type.EmptyTypes)?.Invoke(builder, null); } catch { }
+        }
     }
 
     /// <summary>
