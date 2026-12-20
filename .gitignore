@@ -22,6 +22,10 @@ _snapshots/
 
 # ───────────── 参考料（体积大，不进仓库）─────────────
 TRT/Document/
+!TRT/Document/
+TRT/Document/*
+!TRT/Document/CShap/
+!TRT/Document/CShap/**
 TRT/NewMode1/
 TRT/Picture/
 
