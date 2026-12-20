@@ -779,6 +779,60 @@ internal static class OpCreate
     }
 
     /// <summary>
+    /// 按「工序的类」取对应的 builder。
+    /// 2026-12-20：平面铣的 CutAreaGeometry 取不到 → 怀疑「挨个试」的 factories 顺序
+    /// 拿到了错误类型的 builder（NX 对类型不符的 op 不一定抛错），所以改成按类型直接取。
+    /// </summary>
+    private static object? CreateMillBuilderForOp(CAMSetup setup, NXOpen.CAM.Operation op, Action<string> log)
+    {
+        string tn = op.GetType().Name;
+        try
+        {
+            object? b = tn switch
+            {
+                "PlanarMilling" => setup.CAMOperationCollection.CreatePlanarMillingBuilder(op),
+                "CavityMilling" => setup.CAMOperationCollection.CreateCavityMillingBuilder(op),
+                "ZLevelMilling" => setup.CAMOperationCollection.CreateZlevelMillingBuilder(op),
+                "SurfaceContour" => setup.CAMOperationCollection.CreateSurfaceContourBuilder(op),
+                "FaceMilling" => setup.CAMOperationCollection.CreateFaceMillingBuilder(op),
+                "HoleDrilling" => setup.CAMOperationCollection.CreateHoleDrillingBuilder(op),
+                _ => null
+            };
+            if (b != null)
+            {
+                log($"    [builder] {tn} → {b.GetType().Name}");
+                return b;
+            }
+            log($"    [builder] 工序类 {tn} 没有按类型匹配的 builder，改挨个试");
+        }
+        catch (Exception ex)
+        {
+            log($"    [builder] 按类型 {tn} 取 builder 失败: {ex.Message}");
+        }
+
+        // 兜底：挨个试
+        Func<object>[] factories =
+        {
+            () => setup.CAMOperationCollection.CreateCavityMillingBuilder(op),
+            () => setup.CAMOperationCollection.CreateZlevelMillingBuilder(op),
+            () => setup.CAMOperationCollection.CreatePlanarMillingBuilder(op),
+            () => setup.CAMOperationCollection.CreateSurfaceContourBuilder(op),
+            () => setup.CAMOperationCollection.CreateFaceMillingBuilder(op),
+            () => setup.CAMOperationCollection.CreateHoleDrillingBuilder(op)
+        };
+        foreach (Func<object> f in factories)
+        {
+            try
+            {
+                object b0 = f();
+                if (b0 != null) { log($"    [builder] 挨个试得到 {b0.GetType().Name}"); return b0; }
+            }
+            catch { }
+        }
+        return null;
+    }
+
+    /// <summary>
     /// 把「切削面积」的多个集写到工序 builder 的 CutAreaGeometry 上。
     ///
     /// 已验证可行的做法（2026-12-03）：
@@ -797,26 +851,8 @@ internal static class OpCreate
     private static void AssignCutAreaOnOp(CAMSetup setup, Part work, ref NXOpen.CAM.Operation op,
                                           List<Tag[]> faceSets, Action<string> log)
     {
-        object? builder = null;
         NXOpen.CAM.Operation opLocal = op;   // lambda 里不能用 ref 参数，先拷一份
-        Func<object>[] factories =
-        {
-            () => setup.CAMOperationCollection.CreateCavityMillingBuilder(opLocal),
-            () => setup.CAMOperationCollection.CreateZlevelMillingBuilder(opLocal),
-            () => setup.CAMOperationCollection.CreatePlanarMillingBuilder(opLocal),
-            () => setup.CAMOperationCollection.CreateSurfaceContourBuilder(opLocal),
-            () => setup.CAMOperationCollection.CreateFaceMillingBuilder(opLocal)
-        };
-
-        foreach (Func<object> f in factories)
-        {
-            try
-            {
-                object b0 = f();
-                if (b0 != null) { builder = b0; break; }
-            }
-            catch { }
-        }
+        object? builder = CreateMillBuilderForOp(setup, opLocal, log);
 
         if (builder == null)
         {
@@ -1138,27 +1174,8 @@ internal static class OpCreate
     private static void ApplyFeedsAndDepth(CAMSetup setup, ref NXOpen.CAM.Operation op,
                                            ToolpathSettings st, Action<string> log)
     {
-        object? builder = null;
         NXOpen.CAM.Operation opLocal = op;   // lambda 里不能用 ref 参数，先拷一份
-        Func<object>[] factories =
-        {
-            () => setup.CAMOperationCollection.CreateCavityMillingBuilder(opLocal),
-            () => setup.CAMOperationCollection.CreatePlanarMillingBuilder(opLocal),
-            () => setup.CAMOperationCollection.CreateZlevelMillingBuilder(opLocal),
-            () => setup.CAMOperationCollection.CreateSurfaceContourBuilder(opLocal),
-            () => setup.CAMOperationCollection.CreateFaceMillingBuilder(opLocal),
-            () => setup.CAMOperationCollection.CreateHoleDrillingBuilder(opLocal)
-        };
-
-        foreach (Func<object> f in factories)
-        {
-            try
-            {
-                object b0 = f();
-                if (b0 != null) { builder = b0; break; }
-            }
-            catch { }
-        }
+        object? builder = CreateMillBuilderForOp(setup, opLocal, log);
 
         if (builder == null)
         {

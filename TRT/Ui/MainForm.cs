@@ -517,9 +517,13 @@ public sealed partial class MainForm : Form
             {
                 Log("[失败] 工序没有创建，已停止");
                 MessageBox.Show(
-                    $"工序没有创建成功。\n\n最常见原因：刀具⌈{st.ToolName}⌋在刀具库和NX里都找不到。\n\n"+
+                    "工序没有创建成功。\n\n" +
+                    "具体原因看 TRT 日志窗口最后几行：\n" +
+                    "  · 找不到刀具：刀具库 / NX 里有没有这把刀\n" +
+                    "  · 刀路为空：几何 / 参数有没有设好\n" +
+                    "  · 其它报错：把日志最后几行发作者看\n\n" +
                     "程序已停止，没有生成刀路。",
-                    "创建刀路失败", MessageBoxButtons.OK,MessageBoxIcon.Error);
+                    "创建刀路失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
                     return;
             }
           Log($"[完成] 工序 {st.OperationName} 已创建" +
