@@ -52,7 +52,9 @@ VT-NX+接口文件_NX10-DC2512\
 - 启动方式：桌面快捷方式 `Designcenter 2606.lnk` → `D:\Program Files\Siemens\Designcenter2606\NXBIN\ugraf.exe -nx`
 - 回退：删掉用户环境变量 `UGII_VENDOR_DIR` 即可
 
-**结果**：（待填）
+**结果**：**未实测** —— 环境变量设好后用户决定**不试了，等 CAP 工具箱作者更新**（DC2606 接口）。
+已把 `UGII_VENDOR_DIR` 删掉（恢复原来的“未设”状态）；试验用的拷贝仍在 `E:\VT_test\NX_CR_2512`（54MB，可删）。
+若以后要试：再设 `UGII_VENDOR_DIR=E:\VT_test\NX_CR_2512` → 启动 NX → 看「工具 → VERICUT…」（Ctrl+Alt+V）。
 
 ## 5. 若 2512 接口在 2606 上不行，下一步
 
