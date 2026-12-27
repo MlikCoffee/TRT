@@ -356,7 +356,7 @@ public sealed partial class MainForm : Form
             if (Convert.ToInt32(_selectedBodyTag) == 0 && Convert.ToInt32(info.FirstBodyTag) != 0)
             {
                 _winBodyTag = info.FirstBodyTag;
-                w.SetBodyText(info.BodyText);
+                w.SetBodyFromWorkpiece(info.BodyText);
             }
             else if (Convert.ToInt32(_selectedBodyTag) != 0)
             {

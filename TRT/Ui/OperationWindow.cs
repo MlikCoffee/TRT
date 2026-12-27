@@ -46,6 +46,7 @@ public sealed class OperationWindow : Form
     private Panel? _geoPage;
     private string _mcsText = "";
     private string _blankText = "", _checkText = "";
+    private bool _bodyLocked;   // 已有 WORKPIECE 部件：只读，不显示「选择」
     private string _boundaryText = "", _floorText = "";
     private NXOpen.Tag[] _boundaryTags = Array.Empty<NXOpen.Tag>();
     private NXOpen.Tag _floorTag;
@@ -355,12 +356,20 @@ public sealed class OperationWindow : Form
         y += 46;
 
         // ---- 部件 ----
+        // 已有 WORKPIECE 部件：只读显示，不显示「选择」；读出来是空的才给选。
         _lblBody = MakeSlot(y);
-        var b1 = MakePickButton(y, "选择");
-        b1.Click += (_, _) => BodySelectRequested?.Invoke(this, EventArgs.Empty);
+        if (_bodyLocked)
+        {
+            _lblBody.Width = 520;
+        }
+        else
+        {
+            var b1 = MakePickButton(y, "选择");
+            b1.Click += (_, _) => BodySelectRequested?.Invoke(this, EventArgs.Empty);
+            g.Controls.Add(b1);
+        }
         g.Controls.Add(RowLabel("部件", 12, y));
         g.Controls.Add(_lblBody);
-        g.Controls.Add(b1);
         if (!string.IsNullOrEmpty(_bodyText))
         {
             _lblBody.Text = _bodyText;
@@ -469,12 +478,15 @@ public sealed class OperationWindow : Form
             tipY = y + 10;
         }
 
+        string partLine = _bodyLocked
+            ? "  部件：沿用 WORKPIECE 已有部件（不用再选）\r\n"
+            : "  部件：WORKPIECE 没有部件，请选择实体\r\n";
         string tipText;
         if (isPlanar)
         {
             tipText = "平面铣：\r\n" +
                       "  MCS：只读（读取 WORKPIECE 上级的 MCS）\r\n" +
-                      "  部件：不选则沿用 WORKPIECE 已有部件\r\n" +
+                      partLine +
                       "  边界：选曲线 / 边（要加工的轮廓）\r\n" +
                       "  底面：选一个面（决定 Z 深度）\r\n" +
                       "  毛坯：沿用 WORKPIECE 已有毛坯；都没有才自动块（四周 5mm）\r\n" +
@@ -484,7 +496,7 @@ public sealed class OperationWindow : Form
         {
             tipText = "3D 工序：\r\n" +
                       "  MCS：只读（读取 WORKPIECE 上级的 MCS）\r\n" +
-                      "  部件：不选则沿用 WORKPIECE 已有部件\r\n" +
+                      partLine +
                       "  毛坯：沿用 WORKPIECE 已有毛坯；都没有才自动块（四周 5mm）\r\n" +
                       "  检查体：避让几何，可不选\r\n" +
                       "  切削区域：每个「集」是一组面";
@@ -493,7 +505,7 @@ public sealed class OperationWindow : Form
         {
             tipText = "用户定义铣：\r\n" +
                       "  MCS：只读（读取 WORKPIECE 上级的 MCS）\r\n" +
-                      "  部件：不选则沿用 WORKPIECE 已有部件\r\n" +
+                      partLine +
                       "  毛坯：沿用 WORKPIECE 已有毛坯；都没有才自动块（四周 5mm）\r\n" +
                       "  检查体：避让几何，可不选\r\n" +
                       "  用户定义铣不显示切削区域";
@@ -847,6 +859,25 @@ public sealed class OperationWindow : Form
         _bodyText = t;
         _lblBody.Text = t;
         _lblBody.ForeColor = t == "未选择" ? Theme.TextMuted : Theme.Text;
+    }
+
+    /// <summary>
+    /// 从 WORKPIECE 读到了部件：只读显示，不显示「选择」按钮。
+    /// 重建几何体页把按钮去掉（保留已填的 MCS/毛坯/边界等字段）。
+    /// </summary>
+    public void SetBodyFromWorkpiece(string t)
+    {
+        _bodyText = t;
+        _bodyLocked = true;
+        if (_geoPage != null)
+        {
+            RebuildGeometryPage();
+        }
+        else if (_lblBody != null)
+        {
+            _lblBody.Text = t;
+            _lblBody.ForeColor = Theme.Text;
+        }
     }
 
     public string BodyText => _bodyText;
