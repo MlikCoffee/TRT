@@ -13,6 +13,12 @@ namespace TRT;
 /// </summary>
 internal static class OpCreate
 {
+    /// <summary>
+    /// 最近一次 OnPart 失败的具体原因（成功时为空）。
+    /// 界面弹窗用它，不再列出“可能是刀具找不到”这种笼统猜测。
+    /// </summary>
+    public static string LastFailure { get; private set; } = "";
+
     public static bool OnPart(Session session, Part part,
                               string typeName, string subtypeName, string opName,
                               string toolName,
@@ -28,11 +34,13 @@ internal static class OpCreate
                               Tag floorTag = default)
     {
         _sess = session;    // 后面所有方法统一用这个，别用静态 GetSession()
+        LastFailure = "";
 
         CAMSetup? setup = part.CAMSetup;
         if (setup == null)
         {
-            log("[失败] 当前部件没有 CAM 设置（不是加工部件）");
+            LastFailure = "当前部件没有 CAM 设置（不是加工部件）";
+            log("[失败] " + LastFailure);
             return false;
         }
 
@@ -116,7 +124,8 @@ internal static class OpCreate
         tool = ToolResolver.Resolve(setup, toolName, def, log);
         if (tool == null)
         {
-            log($"[失败] 找不到刀具「{toolName}」——已停止，不会自动换刀（防止撞机）");
+            LastFailure = $"找不到刀具「{toolName}」：刀具库和 NX 部件里都没有这把刀";
+            log($"[失败] {LastFailure}——已停止，不会自动换刀（防止撞机）");
             return false;
         }
 
@@ -146,7 +155,8 @@ internal static class OpCreate
 
         if (program == null || method == null || tool == null || geom == null)
         {
-            log("[失败] 父组不全，无法创建工序。当前部件里的组：");
+            LastFailure = "父组不全（程序组 / 方法组 / 刀具 / 几何体 有缺失）";
+            log("[失败] " + LastFailure + "。当前部件里的组：");
             foreach (TaggedObject o in setup.CAMGroupCollection.ToArray())
             {
                 if (o is NCGroup g)
@@ -182,7 +192,8 @@ internal static class OpCreate
         }
         catch (Exception ex)
         {
-            log("[失败] 创建工序: " + ex.Message);
+            LastFailure = "创建工序失败：" + ex.Message;
+            log("[失败] " + LastFailure);
             log($"       typeName={typeName}, subtypeName={subtypeName}");
             return false;
         }
@@ -218,7 +229,8 @@ internal static class OpCreate
             log("[平面铣] 底面：写入 Geometry.FloorPlane ...");
             if (!AssignPlanarFloor(setup, part, ref newOp, floorTag, log))
             {
-                log("[失败] 平面铣底面未设置——已停止，不生成空刀路");
+                LastFailure = "平面铣底面未设置（FloorPlane 写入/读回失败）";
+                log("[失败] " + LastFailure + "——已停止，不生成空刀路");
                 return false;
             }
         }
@@ -228,7 +240,8 @@ internal static class OpCreate
         // 不需要在导航器里另建 MILL_BND 几何组（那是录制时的另一条流程）。
         if (hasBoundary && !AssignPlanarBoundary(setup, ref newOp, boundaryTags!, log))
         {
-            log("[失败] 平面铣部件边界未设置——已停止，不生成空刀路");
+            LastFailure = "平面铣部件边界未设置（PartBoundary 写入/读回失败）";
+            log("[失败] " + LastFailure + "——已停止，不生成空刀路");
             return false;
         }
 
@@ -264,7 +277,8 @@ internal static class OpCreate
         }
         catch (Exception ex)
         {
-            log("[失败] 生成刀路: " + ex.Message);
+            LastFailure = "生成刀路异常：" + ex.Message;
+            log("[失败] " + LastFailure);
             return false;
         }
 
@@ -277,6 +291,22 @@ internal static class OpCreate
         try { log($"工序状态: {newOp.GetStatus()}"); } catch { }
 
         bool ok = len > 0;
+        if (!ok)
+        {
+            string hint;
+            if (typeName == "mill_planar")
+                hint = "（平面铣：检查边界、底面、切削模式）";
+            else if (subtypeName == "CAVITY_MILL" || subtypeName.StartsWith("ZLEVEL", StringComparison.Ordinal))
+                hint = "（型腔铣 / 等高：检查是否指定了切削区域）";
+            else if (typeName == "generic_motion")
+                hint = "（用户定义铣：检查 UDOP 输出）";
+            else
+                hint = "";
+            string status = "";
+            try { status = newOp.GetStatus().ToString(); } catch { }
+            LastFailure = $"刀路为空：工序 {newOp.Name} 已创建，刀具「{toolName}」已找到，但刀轨长度为 0{hint}。工序状态={status}";
+            log("  [原因] " + LastFailure);
+        }
         log(ok ? "[成功] 刀路已生成" : "❌ 刀路为空（几何或参数未设置）");
         return ok;
     }
