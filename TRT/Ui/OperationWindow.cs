@@ -457,7 +457,9 @@ public sealed class OperationWindow : Form
 
         _lblZMode.Visible = _cmbZMode.Visible = !welding;
         _lblZValues.Text = welding ? "Z mm（焊接单层）" : "Z 列表 mm（逗号分隔）";
-        _lblZValues.Visible = _txtZValues.Visible = _btnPickZ.Visible = true;
+        _lblZValues.Visible = _txtZValues.Visible = welding || abs;
+        _btnPickZ.Visible = true;
+        _btnPickZ.Location = new Point(630, (welding || abs) ? _txtZValues.Top : _numZ0.Top);
         _lblZ0.Visible = _numZ0.Visible = !abs;
         _lblZStep.Visible = _numZStep.Visible = !abs;
         _lblZCount.Visible = _numZCount.Visible = !abs;
