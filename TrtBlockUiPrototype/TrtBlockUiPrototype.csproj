@@ -1,0 +1,80 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+      实验原型（不属于生产构建）：
+        · NX 内部插件：文件 → 执行 → NX Open 选择本 DLL → 弹出 Block Styler 对话框；
+        · 同一 DLL 也作为实验 UDOP：NX 进程环境变量 TRT_UDOP 指向它时，
+          UserParams 弹出同一对话框；Generate 从工序属性 TRT_TRAJ_* 读点列生成轨迹。
+      对话框设计文件：TrajEditor.dlx（由官方 SelectionExample.dlx 裁剪而来，只保留 edge_select0）。
+  -->
+
+  <PropertyGroup>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <EnableDefaultItems>false</EnableDefaultItems>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <OutputType>Library</OutputType>
+    <Configurations>Designcenter2606;</Configurations>
+    <ProjectGuid>{7A6D4F2B-2D4A-4E7B-9C3A-5B1C2E8F9A11}</ProjectGuid>
+    <LangVersion>latest</LangVersion>
+    <OutDir>bin\$(Configuration)\</OutDir>
+    <RootNamespace>TrtBlockUiPrototype</RootNamespace>
+    <AssemblyName>TrtBlockUiPrototype</AssemblyName>
+    <TargetFramework>net48</TargetFramework>
+    <Platforms>x64;</Platforms>
+    <PlatformTarget>x64</PlatformTarget>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <NoWarn>1701;1702;0618</NoWarn>
+    <DebugSymbols>true</DebugSymbols>
+    <DebugType>full</DebugType>
+    <Optimize>false</Optimize>
+    <AssemblyVersion>0.1.0.0</AssemblyVersion>
+    <Version>$(AssemblyVersion)</Version>
+    <AssemblyTitle>TRT Block UI Prototype for Designcenter2606</AssemblyTitle>
+    <Product>TRT Prototype</Product>
+    <Copyright>TRT Prototype</Copyright>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <ReferencePath>$(SPLM_ROOT_DIR)\Designcenter2606\NXBIN\managed</ReferencePath>
+    <AssemblySearchPaths>$(AssemblySearchPaths);$(ReferencePath)</AssemblySearchPaths>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="NXOpen">
+      <Private>False</Private>
+    </Reference>
+    <Reference Include="NXOpen.UF">
+      <Private>False</Private>
+    </Reference>
+    <Reference Include="NXOpen.Utilities">
+      <Private>False</Private>
+    </Reference>
+    <Reference Include="NXOpenUI">
+      <Private>False</Private>
+    </Reference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="Program.cs" />
+    <Compile Include="TrajEditorDialog.cs" />
+    <Compile Include="UdopEntry.cs" />
+    <Content Include="TrajEditor.dlx">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="$(SPLM_ROOT_DIR)\Designcenter2606\UGOPEN\NXSigningResource.res">
+      <Link>NXSigningResource_Designcenter2606.res</Link>
+      <Visible>false</Visible>
+    </EmbeddedResource>
+  </ItemGroup>
+
+  <Target Name="SignProgram" AfterTargets="PostBuildEvent">
+    <Exec Command="echo Current Building $(Configuration)
+&quot;$(SPLM_ROOT_DIR)\Designcenter2606\NXBIN\SignDotNet.exe&quot; &quot;$(TargetPath)&quot;
+&quot;$(SPLM_ROOT_DIR)\Designcenter2606\NXBIN\SignDotNet.exe&quot; -verify &quot;$(TargetPath)&quot;
+del &quot;$(TargetDir)*.cs&quot; &quot;$(TargetDir)*.xml&quot;" />
+  </Target>
+
+</Project>
