@@ -28,8 +28,8 @@ public sealed class OperationWindow : Form
     private ComboBox _cmbType = null!, _cmbTool = null!, _cmbPattern = null!, _cmbStepType = null!;
     private ComboBox _cmbDepthType = null!;
     private ComboBox _cmbProcessType = null!;
-    private NumericUpDown _numStep = null!, _numDepth = null!;
-    private NumericUpDown _numMinDepth = null!, _numTopDist = null!, _numFloorDist = null!;
+    private TextBox _txtStep = null!, _txtDepth = null!;
+    private TextBox _txtMinDepth = null!, _txtTopDist = null!, _txtFloorDist = null!;
     private Label _lblDepthType = null!, _lblDepth = null!, _lblMinDepth = null!, _lblTopDist = null!, _lblFloorDist = null!, _lblCutTip = null!;
 
     // 用户定义铣（B 新工序）自己的深度/切削层字段
@@ -37,10 +37,10 @@ public sealed class OperationWindow : Form
     private ComboBox _cmbZMode = null!;
     private TextBox _txtZValues = null!;
     private Button _btnPickZ = null!;
-    private NumericUpDown _numZ0 = null!, _numZStep = null!, _numZCount = null!;
+    private TextBox _txtZ0 = null!, _txtZStep = null!, _txtZCount = null!;
     private Label _lblZMode = null!, _lblZValues = null!, _lblZ0 = null!, _lblZStep = null!, _lblZCount = null!, _lblZTip = null!, _lblZPick = null!;
 
-    // 进给率和速度页：全部用纯文本框（不用 NumericUpDown，避免右边的上下箭头/灰块）
+    // 数值输入统一用纯 TextBox（不用 NumericUpDown 的上下箭头/滚动微调；用户 2026-12-27 要求，默认 TextBox）
     private TextBox _txtVc = null!, _txtFz = null!, _txtZ = null!;
     private TextBox _txtRpm = null!, _txtFeed = null!;
     private ComboBox _cmbDc = null!;
@@ -313,9 +313,9 @@ public sealed class OperationWindow : Form
         g2.Controls.Add(_cmbStepType);
         y += 42;
 
-        _numStep = new NumericUpDown { Location = new Point(430, y), Size = new Size(300, 28), DecimalPlaces = 2, Maximum = 10000, Minimum = 0.01m, Value = 70, TextAlign = HorizontalAlignment.Right };
+        _txtStep = MakeText(430, y, 300, "70");
         g2.Controls.Add(RowLabel("步距 mm", 12, y));
-        g2.Controls.Add(_numStep);
+        g2.Controls.Add(_txtStep);
 
         page.Controls.Add(g1);
         page.Controls.Add(g2);
@@ -335,28 +335,28 @@ public sealed class OperationWindow : Form
         g.Controls.Add(_cmbDepthType);
         y += 46;
 
-        _numDepth = new NumericUpDown { Location = new Point(430, y), Size = new Size(300, 28), DecimalPlaces = 2, Maximum = 1000, Minimum = 0.01m, Value = 1, TextAlign = HorizontalAlignment.Right };
+        _txtDepth = MakeText(430, y, 300, "1");
         _lblDepth = RowLabel("每刀深度 mm", 12, y);
         g.Controls.Add(_lblDepth);
-        g.Controls.Add(_numDepth);
+        g.Controls.Add(_txtDepth);
         y += 46;
 
-        _numMinDepth = new NumericUpDown { Location = new Point(430, y), Size = new Size(300, 28), DecimalPlaces = 2, Maximum = 1000, Minimum = 0, Value = 0, TextAlign = HorizontalAlignment.Right };
+        _txtMinDepth = MakeText(430, y, 300, "0");
         _lblMinDepth = RowLabel("最小深度 mm", 12, y);
         g.Controls.Add(_lblMinDepth);
-        g.Controls.Add(_numMinDepth);
+        g.Controls.Add(_txtMinDepth);
         y += 46;
 
-        _numTopDist = new NumericUpDown { Location = new Point(430, y), Size = new Size(300, 28), DecimalPlaces = 2, Maximum = 1000, Minimum = 0, Value = 0, TextAlign = HorizontalAlignment.Right };
+        _txtTopDist = MakeText(430, y, 300, "0");
         _lblTopDist = RowLabel("离顶面距离 mm", 12, y);
         g.Controls.Add(_lblTopDist);
-        g.Controls.Add(_numTopDist);
+        g.Controls.Add(_txtTopDist);
         y += 46;
 
-        _numFloorDist = new NumericUpDown { Location = new Point(430, y), Size = new Size(300, 28), DecimalPlaces = 2, Maximum = 1000, Minimum = 0, Value = 0, TextAlign = HorizontalAlignment.Right };
+        _txtFloorDist = MakeText(430, y, 300, "0");
         _lblFloorDist = RowLabel("离底面距离 mm", 12, y);
         g.Controls.Add(_lblFloorDist);
-        g.Controls.Add(_numFloorDist);
+        g.Controls.Add(_txtFloorDist);
         y += 56;
 
         _lblCutTip = new Label
@@ -399,22 +399,22 @@ public sealed class OperationWindow : Form
         gu.Controls.Add(_btnPickZ);
         yu += 46;
 
-        _numZ0 = new NumericUpDown { Location = new Point(430, yu), Size = new Size(190, 28), DecimalPlaces = 3, Maximum = 10000, Minimum = -10000, Value = 0, TextAlign = HorizontalAlignment.Right };
+        _txtZ0 = MakeText(430, yu, 190, "0");
         _lblZ0 = RowLabel("起始 Z mm", 12, yu);
         gu.Controls.Add(_lblZ0);
-        gu.Controls.Add(_numZ0);
+        gu.Controls.Add(_txtZ0);
         yu += 46;
 
-        _numZStep = new NumericUpDown { Location = new Point(430, yu), Size = new Size(300, 28), DecimalPlaces = 3, Maximum = 1000, Minimum = 0.001m, Value = 1, TextAlign = HorizontalAlignment.Right };
+        _txtZStep = MakeText(430, yu, 300, "1");
         _lblZStep = RowLabel("每层深度 mm", 12, yu);
         gu.Controls.Add(_lblZStep);
-        gu.Controls.Add(_numZStep);
+        gu.Controls.Add(_txtZStep);
         yu += 46;
 
-        _numZCount = new NumericUpDown { Location = new Point(430, yu), Size = new Size(300, 28), DecimalPlaces = 0, Maximum = 1000, Minimum = 1, Value = 1, TextAlign = HorizontalAlignment.Right };
+        _txtZCount = MakeText(430, yu, 300, "1");
         _lblZCount = RowLabel("层数", 12, yu);
         gu.Controls.Add(_lblZCount);
-        gu.Controls.Add(_numZCount);
+        gu.Controls.Add(_txtZCount);
         yu += 56;
 
         _lblZTip = new Label
@@ -459,10 +459,10 @@ public sealed class OperationWindow : Form
         _lblZValues.Text = welding ? "Z mm（焊接单层）" : "Z 列表 mm（逗号分隔）";
         _lblZValues.Visible = _txtZValues.Visible = welding || abs;
         _btnPickZ.Visible = true;
-        _btnPickZ.Location = new Point(630, (welding || abs) ? _txtZValues.Top : _numZ0.Top);
-        _lblZ0.Visible = _numZ0.Visible = !abs;
-        _lblZStep.Visible = _numZStep.Visible = !abs;
-        _lblZCount.Visible = _numZCount.Visible = !abs;
+        _btnPickZ.Location = new Point(630, (welding || abs) ? _txtZValues.Top : _txtZ0.Top);
+        _lblZ0.Visible = _txtZ0.Visible = !abs;
+        _lblZStep.Visible = _txtZStep.Visible = !abs;
+        _lblZCount.Visible = _txtZCount.Visible = !abs;
 
         if (welding)
         {
@@ -521,9 +521,9 @@ public sealed class OperationWindow : Form
         {
             double z = Math.Round(mcsZs.Max(), 3);
             decimal d = (decimal)z;
-            if (d < _numZ0.Minimum) d = _numZ0.Minimum;
-            if (d > _numZ0.Maximum) d = _numZ0.Maximum;
-            _numZ0.Value = d;
+            if (d < -10000m) d = -10000m;
+            if (d > 10000m) d = 10000m;
+            _txtZ0.Text = d.ToString("0.###", CultureInfo.InvariantCulture);
             _lblZPick.Text = $"已取模型点 Z = {z.ToString("0.###", CultureInfo.InvariantCulture)} → 起始 Z";
         }
     }
@@ -580,11 +580,11 @@ public sealed class OperationWindow : Form
         }
 
         _lblDepthType.Visible = _cmbDepthType.Visible = showMain;
-        _lblDepth.Visible = _numDepth.Visible = showMain;
+        _lblDepth.Visible = _txtDepth.Visible = showMain;
         _lblDepth.Text = isPlanar ? "公共每刀深度 mm" : "每刀深度 mm";
-        _lblMinDepth.Visible = _numMinDepth.Visible = isPlanar;
-        _lblTopDist.Visible = _numTopDist.Visible = isPlanar;
-        _lblFloorDist.Visible = _numFloorDist.Visible = isPlanar;
+        _lblMinDepth.Visible = _txtMinDepth.Visible = isPlanar;
+        _lblTopDist.Visible = _txtTopDist.Visible = isPlanar;
+        _lblFloorDist.Visible = _txtFloorDist.Visible = isPlanar;
 
         if (isPlanar)
         {
@@ -1081,6 +1081,15 @@ public sealed class OperationWindow : Form
         return fallback;
     }
 
+    /// <summary>解析文本框里的数值，并夹到允许范围内（替代原来 NumericUpDown 的 Min/Max）</summary>
+    private static decimal ParseDecInRange(string? text, decimal fallback, decimal min, decimal max)
+    {
+        decimal v = ParseDec(text, fallback);
+        if (v < min) v = min;
+        if (v > max) v = max;
+        return v;
+    }
+
     /// <summary>
     /// 按「线速度 + 每齿进给 + 刃数 + 直径」算转速和进给。
     ///
@@ -1248,17 +1257,17 @@ public sealed class OperationWindow : Form
             FaceNames = $"{_cutSets.Count} 个集",
             CutPattern = _cmbPattern.SelectedItem?.ToString() ?? "跟随部件",
             StepoverType = _cmbStepType.SelectedItem?.ToString() ?? "恒定",
-            Stepover = _numStep.Value,
+            Stepover = ParseDecInRange(_txtStep.Text, 70m, 0.01m, 10000m),
             CutDepthType = _cmbDepthType.SelectedItem?.ToString() ?? "恒定",
-            DepthPerCut = _numDepth.Value,
-            MinDepth = _numMinDepth.Value,
-            TopDistance = _numTopDist.Value,
-            FloorDistance = _numFloorDist.Value,
+            DepthPerCut = ParseDecInRange(_txtDepth.Text, 1m, 0.01m, 1000m),
+            MinDepth = ParseDecInRange(_txtMinDepth.Text, 0m, 0m, 1000m),
+            TopDistance = ParseDecInRange(_txtTopDist.Text, 0m, 0m, 1000m),
+            FloorDistance = ParseDecInRange(_txtFloorDist.Text, 0m, 0m, 1000m),
             ZMode = processType == "焊接" ? "绝对" : (_cmbZMode.SelectedItem?.ToString() ?? "绝对"),
             ZValues = zText,
-            Z0 = _numZ0.Value,
-            ZStep = _numZStep.Value,
-            ZCount = (int)_numZCount.Value,
+            Z0 = ParseDecInRange(_txtZ0.Text, 0m, -10000m, 10000m),
+            ZStep = ParseDecInRange(_txtZStep.Text, 1m, 0.001m, 1000m),
+            ZCount = (int)ParseDecInRange(_txtZCount.Text, 1m, 1m, 1000m),
             SpindleRpm = ParseDec(_txtRpm.Text, 3000),
             FeedRate = ParseDec(_txtFeed.Text, 1000)
         };
@@ -1269,6 +1278,10 @@ public sealed class OperationWindow : Form
     {
         if (rpm.HasValue) _txtRpm.Text = ((int)rpm.Value).ToString();
         if (feed.HasValue) _txtFeed.Text = ((int)feed.Value).ToString();
-        if (depth.HasValue) _numDepth.Value = Math.Min(_numDepth.Maximum, Math.Max(_numDepth.Minimum, depth.Value));
+        if (depth.HasValue)
+        {
+            decimal d = Math.Min(1000m, Math.Max(0.01m, depth.Value));
+            _txtDepth.Text = d.ToString("0.###", CultureInfo.InvariantCulture);
+        }
     }
 }
