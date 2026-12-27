@@ -27,6 +27,7 @@ public sealed class OperationWindow : Form
     private TextBox _txtName = null!;
     private ComboBox _cmbType = null!, _cmbTool = null!, _cmbPattern = null!, _cmbStepType = null!;
     private ComboBox _cmbDepthType = null!;
+    private ComboBox _cmbProcessType = null!;
     private NumericUpDown _numStep = null!, _numDepth = null!;
     private NumericUpDown _numMinDepth = null!, _numTopDist = null!, _numFloorDist = null!;
     private Label _lblDepthType = null!, _lblDepth = null!, _lblMinDepth = null!, _lblTopDist = null!, _lblFloorDist = null!, _lblCutTip = null!;
@@ -37,7 +38,7 @@ public sealed class OperationWindow : Form
     private TextBox _txtZValues = null!;
     private Button _btnPickZ = null!;
     private NumericUpDown _numZ0 = null!, _numZStep = null!, _numZCount = null!;
-    private Label _lblZValues = null!, _lblZ0 = null!, _lblZStep = null!, _lblZCount = null!, _lblZTip = null!, _lblZPick = null!;
+    private Label _lblZMode = null!, _lblZValues = null!, _lblZ0 = null!, _lblZStep = null!, _lblZCount = null!, _lblZTip = null!, _lblZPick = null!;
 
     // 进给率和速度页：全部用纯文本框（不用 NumericUpDown，避免右边的上下箭头/灰块）
     private TextBox _txtVc = null!, _txtFz = null!, _txtZ = null!;
@@ -232,7 +233,7 @@ public sealed class OperationWindow : Form
         _pages["切削层"] = BuildCutLevelPage();
         _pages["策略"] = BuildTipPage("策略", "陡峭/非陡峭策略、合并距离等，后续版本接入。");
         _pages["非切削移动"] = BuildTipPage("非切削移动", "进刀/退刀/转移/避让，后续版本接入。");
-        _pages["选项"] = BuildTipPage("选项", "工序名称、程序组、方法组等。");
+        _pages["选项"] = BuildOptionsPage();
 
         foreach (var p in _pages.Values)
         {
@@ -378,7 +379,8 @@ public sealed class OperationWindow : Form
         _cmbZMode = new ComboBox { Location = new Point(430, yu), Size = new Size(300, 28), DropDownStyle = ComboBoxStyle.DropDownList };
         _cmbZMode.Items.AddRange(new object[] { "绝对", "增量" });
         _cmbZMode.SelectedIndex = 0;
-        gu.Controls.Add(RowLabel("深度模式", 12, yu));
+        _lblZMode = RowLabel("深度模式", 12, yu);
+        gu.Controls.Add(_lblZMode);
         gu.Controls.Add(_cmbZMode);
         yu += 46;
 
@@ -433,7 +435,11 @@ public sealed class OperationWindow : Form
             ForeColor = Theme.TextMuted
         };
         gu.Controls.Add(_lblZPick);
-        _cmbZMode.SelectedIndexChanged += (_, _) => UpdateUserZFields();
+        _cmbZMode.SelectedIndexChanged += (_, _) =>
+        {
+            if (_lblZPick != null) _lblZPick.Text = "尚未从模型选点。";
+            UpdateUserZFields();
+        };
 
         _cutUserPanel.Controls.Add(gu);
         page.Controls.Add(_cutUserPanel);
@@ -445,28 +451,39 @@ public sealed class OperationWindow : Form
     /// <summary>用户定义铣切削层：绝对=Z 列表；增量=起始 Z + 每层深度 + 层数。</summary>
     private void UpdateUserZFields()
     {
-        if (_cmbZMode == null || _lblZTip == null) return;
-        bool abs = _cmbZMode.SelectedIndex <= 0;
+        if (_cmbZMode == null || _lblZTip == null || _lblZMode == null) return;
+        bool welding = SelectedProcessType == "焊接";
+        bool abs = welding || _cmbZMode.SelectedIndex <= 0;
 
-        _lblZValues.Visible = _txtZValues.Visible = abs;
+        _lblZMode.Visible = _cmbZMode.Visible = !welding;
+        _lblZValues.Text = welding ? "Z mm（焊接单层）" : "Z 列表 mm（逗号分隔）";
+        _lblZValues.Visible = _txtZValues.Visible = _btnPickZ.Visible = true;
         _lblZ0.Visible = _numZ0.Visible = !abs;
         _lblZStep.Visible = _numZStep.Visible = !abs;
         _lblZCount.Visible = _numZCount.Visible = !abs;
 
-        _lblZTip.Location = new Point(12, abs ? 130 : 268);
-        _lblZTip.Text = "B 新工序（用户定义铣）切削层：\r\n" +
-            "  · 绝对：填 Z 列表（相对 MCS，mm）；点「选模型点」取一个点的 Z 加入，多层就再点一次；\r\n" +
-            "  · 增量：起始 Z + 每层深度 + 层数；点「选模型点」取该点 Z 作为起始 Z；\r\n" +
-            "  · 现有试验线按每层 Z 各画一遍（层间下刀暂不接）；后续再接选边曲线 / 搅拌头联动。";
-        if (_lblZPick != null)
+        if (welding)
         {
+            _lblZTip.Location = new Point(12, 130);
+            _lblZTip.Text = "B 新工序（用户定义铣）切削层 · 焊接（FSW）：\r\n" +
+                "  · 焊接只有一层刀路，Z 只取一个值（相对 MCS，mm）；\r\n" +
+                "  · 可手输，或点「选模型点」从模型取该点 Z（再取会替换）；\r\n" +
+                "  · 现有试验线会在这一个 Z 上画一遍；层间下刀暂不接。";
+            _lblZPick.Location = new Point(12, 330);
+        }
+        else
+        {
+            _lblZTip.Location = new Point(12, abs ? 130 : 268);
+            _lblZTip.Text = "B 新工序（用户定义铣）切削层：\r\n" +
+                "  · 绝对：填 Z 列表（相对 MCS，mm）；点「选模型点」取一个点的 Z 加入，多层就再点一次；\r\n" +
+                "  · 增量：起始 Z + 每层深度 + 层数；点「选模型点」取该点 Z 作为起始 Z；\r\n" +
+                "  · 现有试验线按每层 Z 各画一遍（层间下刀暂不接）；后续再接选边曲线 / 搅拌头联动。";
             _lblZPick.Location = new Point(12, abs ? 330 : 430);
-            _lblZPick.Text = "尚未从模型选点。";
         }
     }
 
     /// <summary>绝对模式 = 编辑 Z 列表；增量模式 = 编辑起始 Z</summary>
-    public bool IsAbsoluteZMode => _cmbZMode != null && _cmbZMode.SelectedIndex <= 0;
+    public bool IsAbsoluteZMode => SelectedProcessType == "焊接" || (_cmbZMode != null && _cmbZMode.SelectedIndex <= 0);
 
     /// <summary>
     /// 接收 MainForm 从 NX 模型点换算来的 MCS Z：
@@ -477,7 +494,14 @@ public sealed class OperationWindow : Form
     {
         if (mcsZs == null || mcsZs.Length == 0) return;
 
-        if (IsAbsoluteZMode)
+        if (SelectedProcessType == "焊接")
+        {
+            double z = Math.Round(mcsZs[0], 3);
+            string zText = z.ToString("0.###", CultureInfo.InvariantCulture);
+            _txtZValues.Text = zText;
+            _lblZPick.Text = $"已取模型点 Z = {zText}（焊接单层，已替换）";
+        }
+        else if (IsAbsoluteZMode)
         {
             List<double> vals = ParseZList(_txtZValues.Text);
             vals.AddRange(mcsZs);
@@ -586,6 +610,9 @@ public sealed class OperationWindow : Form
     }
 
     private string SelectedOperationType => _cmbType?.SelectedItem?.ToString() ?? "平面铣";
+
+    /// <summary>选项页的加工类型：铣削 / 增材 / 焊接</summary>
+    private string SelectedProcessType => _cmbProcessType?.SelectedItem?.ToString() ?? "铣削";
 
     /// <summary>
     /// 按当前「工序类型」重建几何体页。
@@ -1097,6 +1124,49 @@ public sealed class OperationWindow : Form
         return page;
     }
 
+    /// <summary>选项页：加工类型（铣削 / 增材 / 焊接）</summary>
+    private Panel BuildOptionsPage()
+    {
+        var page = new Panel { BackColor = Theme.WindowBg };
+        var g = Group("选项", 0, 0, 760, 420, out int t);
+        int y = t;
+
+        _cmbProcessType = new ComboBox { Location = new Point(430, y), Size = new Size(300, 28), DropDownStyle = ComboBoxStyle.DropDownList };
+        _cmbProcessType.Items.AddRange(new object[] { "铣削", "增材", "焊接" });
+        _cmbProcessType.SelectedIndex = 0;
+        g.Controls.Add(RowLabel("加工类型", 12, y));
+        g.Controls.Add(_cmbProcessType);
+        y += 46;
+
+        g.Controls.Add(new Label
+        {
+            Text = "加工类型：\r\n" +
+                   "  · 铣削 / 增材：切削层可设多层（绝对 Z 列表 / 增量）；\r\n" +
+                   "  · 焊接（FSW）：只有一层刀路，用户定义铣的切削层只取一个 Z；\r\n" +
+                   "  · 平面铣 / 型腔铣 / 等高仍使用 NX 自己的切削层；\r\n" +
+                   "  · 工序名称、程序组、方法组等后续版本接入。",
+            AutoSize = true,
+            MaximumSize = new Size(720, 0),
+            Location = new Point(12, y),
+            ForeColor = Theme.TextMuted
+        });
+        _cmbProcessType.SelectedIndexChanged += (_, _) => OnProcessTypeChanged();
+        page.Controls.Add(g);
+        return page;
+    }
+
+    private void OnProcessTypeChanged()
+    {
+        if (SelectedProcessType == "焊接")
+        {
+            List<double> zs = ParseZList(_txtZValues.Text);
+            if (zs.Count > 1)
+                _txtZValues.Text = zs[0].ToString("0.###", CultureInfo.InvariantCulture);
+        }
+        if (_lblZPick != null) _lblZPick.Text = "尚未从模型选点。";
+        UpdateCutLevelPage();
+    }
+
     // ==================================================================
     // 外部接口
     // ==================================================================
@@ -1158,10 +1228,19 @@ public sealed class OperationWindow : Form
     /// <summary>收集参数（几何由调用方另外提供）</summary>
     public ToolpathSettings GetSettings()
     {
+        string processType = SelectedProcessType;
+        string zText = _txtZValues.Text?.Trim() ?? "0";
+        if (processType == "焊接")
+        {
+            List<double> zs = ParseZList(zText);
+            zText = zs.Count > 0 ? zs[0].ToString("0.###", CultureInfo.InvariantCulture) : "0";
+        }
+
         return new ToolpathSettings
         {
             OperationName = string.IsNullOrWhiteSpace(_txtName.Text) ? "TRT_OP" : _txtName.Text.Trim(),
             OperationType = _cmbType.SelectedItem?.ToString() ?? "平面铣",
+            ProcessType = processType,
             ToolName = SelectedToolName,
             BodyName = _bodyText,
             FaceNames = $"{_cutSets.Count} 个集",
@@ -1173,8 +1252,8 @@ public sealed class OperationWindow : Form
             MinDepth = _numMinDepth.Value,
             TopDistance = _numTopDist.Value,
             FloorDistance = _numFloorDist.Value,
-            ZMode = _cmbZMode.SelectedItem?.ToString() ?? "绝对",
-            ZValues = _txtZValues.Text?.Trim() ?? "0",
+            ZMode = processType == "焊接" ? "绝对" : (_cmbZMode.SelectedItem?.ToString() ?? "绝对"),
+            ZValues = zText,
             Z0 = _numZ0.Value,
             ZStep = _numZStep.Value,
             ZCount = (int)_numZCount.Value,

@@ -8,9 +8,11 @@ namespace TRT;
 /// <summary>刀路参数</summary>
 public sealed class ToolpathSettings
 {
-    public string OperationName = "TRT_OP";
-    public string OperationType = "平面铣";
-    public string ToolName = "";
+      public string OperationName = "TRT_OP";
+      public string OperationType = "平面铣";
+      /// <summary>加工类型：铣削 / 增材 / 焊接；焊接（FSW）只有一层刀路</summary>
+      public string ProcessType = "铣削";
+      public string ToolName = "";
     public string BodyName = "";
     public string FaceNames = "";
 

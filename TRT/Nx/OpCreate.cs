@@ -325,8 +325,11 @@ internal static class OpCreate
         {
             string zMode = st.ZMode == "增量" ? "INC" : "ABS";
             string zValues = string.IsNullOrWhiteSpace(st.ZValues) ? "0" : st.ZValues.Trim();
+            string process = st.ProcessType == "增材" ? "ADDITIVE"
+                : (st.ProcessType == "焊接" ? "WELDING" : "MILL");
 
 #pragma warning disable CS0618   // 旧 SetAttribute / GetRealAttribute 是测通的那套属性接口；UDOP 用同名读取
+            op.SetAttribute("TRT_PROCESS", process);
             op.SetAttribute("TRT_LEN", 20.0);
             op.SetAttribute("TRT_STEP", (double)st.Stepover);
             op.SetAttribute("TRT_PASSES", 1);
@@ -340,7 +343,7 @@ internal static class OpCreate
             string zDesc = zMode == "INC"
                 ? $"INC 起始Z={st.Z0} 每层={st.ZStep} 层数={st.ZCount}"
                 : $"ABS Z=[{zValues}]";
-            log($"  UDOP 参数已写工序属性: TRT_LEN=20 TRT_STEP={st.Stepover} TRT_PASSES=1；{zDesc}");
+            log($"  UDOP 参数已写工序属性: TRT_PROCESS={process} TRT_LEN=20 TRT_STEP={st.Stepover} TRT_PASSES=1；{zDesc}");
         }
         catch (Exception ex)
         {
