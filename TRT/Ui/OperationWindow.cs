@@ -455,8 +455,8 @@ public sealed class OperationWindow : Form
 
         _lblZTip.Location = new Point(12, abs ? 130 : 268);
         _lblZTip.Text = "B 新工序（用户定义铣）切削层：\r\n" +
-            "  · 绝对：填 Z 列表（相对 MCS，mm），或点「选模型点」把所选点的 Z 加入列表；\r\n" +
-            "  · 增量：起始 Z + 每层深度 + 层数；点「选模型点」取所选最高点的 Z 作为起始 Z；\r\n" +
+            "  · 绝对：填 Z 列表（相对 MCS，mm）；点「选模型点」取一个点的 Z 加入，多层就再点一次；\r\n" +
+            "  · 增量：起始 Z + 每层深度 + 层数；点「选模型点」取该点 Z 作为起始 Z；\r\n" +
             "  · 现有试验线按每层 Z 各画一遍（层间下刀暂不接）；后续再接选边曲线 / 搅拌头联动。";
         if (_lblZPick != null)
         {
@@ -471,7 +471,7 @@ public sealed class OperationWindow : Form
     /// <summary>
     /// 接收 MainForm 从 NX 模型点换算来的 MCS Z：
     ///   · 绝对模式：并入 Z 列表（去重，从高到低排序）；
-    ///   · 增量模式：取最高点 Z 作为起始 Z。
+    ///   · 增量模式：取该点 Z 作为起始 Z。
     /// </summary>
     public void ApplyPickedZ(double[] mcsZs)
     {
@@ -487,10 +487,9 @@ public sealed class OperationWindow : Form
                 .Distinct()
                 .OrderByDescending(z => z)
                 .ToList();
+            string pickedText = string.Join(", ", mcsZs.Select(z => z.ToString("0.###", CultureInfo.InvariantCulture)));
             _txtZValues.Text = string.Join(", ", merged.Select(z => z.ToString("0.###", CultureInfo.InvariantCulture)));
-            _lblZPick.Text = $"已从模型选 {mcsZs.Length} 个点：Z = " +
-                string.Join(", ", mcsZs.Select(z => z.ToString("0.###", CultureInfo.InvariantCulture))) +
-                "（已并入 Z 列表，从高到低排序）";
+            _lblZPick.Text = $"已取模型点 Z = {pickedText}；当前 Z 列表 = {_txtZValues.Text}（去重、从高到低）";
         }
         else
         {
@@ -499,7 +498,7 @@ public sealed class OperationWindow : Form
             if (d < _numZ0.Minimum) d = _numZ0.Minimum;
             if (d > _numZ0.Maximum) d = _numZ0.Maximum;
             _numZ0.Value = d;
-            _lblZPick.Text = $"已从模型选 {mcsZs.Length} 个点，取最高点 Z = {z.ToString("0.###", CultureInfo.InvariantCulture)} → 起始 Z";
+            _lblZPick.Text = $"已取模型点 Z = {z.ToString("0.###", CultureInfo.InvariantCulture)} → 起始 Z";
         }
     }
 

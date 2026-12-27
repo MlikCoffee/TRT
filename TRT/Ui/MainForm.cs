@@ -545,8 +545,9 @@ public sealed partial class MainForm : Form
 
     /// <summary>
     /// 用户定义铣切削层：用 NX「点」对话框（捕捉点）从模型取点，按 WORKPIECE 的 MCS 换算 Z。
-    ///   · 绝对模式：连续选点，点「取消」结束；每个点的 Z 并入 Z 列表；
-    ///   · 增量模式：只选一个点，取该点 Z 作为起始 Z。
+    /// 每次点「选模型点」只取一个点，点「确定」后立即返回 TRT：
+    ///   · 绝对模式：该点 Z 并入 Z 列表；要多层就再点一次「选模型点」；
+    ///   · 增量模式：该点 Z 作为起始 Z。
     ///
     /// 说明：NX 的 Open C 交互对话框（DA2）必须先 UF_UI_lock_ug_access，
     /// 否则会报「对话框区域 2 当前不可用」；选点前 NX 界面不能处于其他对话框状态。
@@ -556,15 +557,13 @@ public sealed partial class MainForm : Form
         if (_session == null) { Log("请先连接 NX。"); return; }
         if (_busy) return;
 
-        bool multi = _opWindow?.IsAbsoluteZMode ?? true;
+        bool absMode = _opWindow?.IsAbsoluteZMode ?? true;
         SetBusy(true, "NX 状态：请在 NX「点」对话框里选模型点 ...");
-        Log(multi
-            ? "请在 NX「点」对话框里选模型点（下拉可选：自动判断点 / 端点 / 控制点 / 交点 / 圆心 / 象限点 / 曲线或边上的点 / 面上的点等）。选完一个会自动继续，点「取消」结束。"
-            : "请在 NX「点」对话框里选一个模型点（取它的 Z 作为增量起始 Z）。");
+        Log("请在 NX「点」对话框里选一个模型点（下拉可选：自动判断点 / 端点 / 控制点 / 交点 / 圆心 / 象限点 / 曲线或边上的点 / 面上的点等）；点「确定」后回到 TRT，要再加一层就再点一次「选模型点」。");
 
         try
         {
-            PickPointsResult res = await Task.Run(() => PickPointsViaNx(multi));
+            PickPointsResult res = await Task.Run(() => PickPointsViaNx());
 
             if (!string.IsNullOrEmpty(res.Error))
             {
@@ -586,7 +585,7 @@ public sealed partial class MainForm : Form
 
             double[] zs = res.Mcs.Select(m => m[2]).ToArray();
             _opWindow?.ApplyPickedZ(zs);
-            Log($"已取 {zs.Length} 个模型点的 Z，填入切削层（{(multi ? "绝对 Z 列表" : "增量起始 Z")}）。");
+            Log($"已取模型点的 Z，填入切削层（{(absMode ? "绝对 Z 列表" : "增量起始 Z")}）。");
         }
         catch (Exception ex)
         {
@@ -609,8 +608,8 @@ public sealed partial class MainForm : Form
 
     private static string F3(double v) => v.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
 
-    /// <summary>在后台线程里调 NX：加锁 → 循环「点」对话框 → 解锁 → 读 MCS 并换算。</summary>
-    private static PickPointsResult PickPointsViaNx(bool multi)
+    /// <summary>在后台线程里调 NX：加锁 → 取一个「点」对话框 → 解锁 → 读 MCS 并换算。</summary>
+    private static PickPointsResult PickPointsViaNx()
     {
         var res = new PickPointsResult();
         NXOpen.Session? session = NxRemoting.Session;
@@ -634,22 +633,16 @@ public sealed partial class MainForm : Form
 
         try
         {
-            while (res.Absolute.Count < 200)
+            int[] mode = new int[] { 0, 0 };   // 0 = 显示捕捉点下拉，默认「自动判断点」
+            double[] pt = new double[3];
+            int rc = uf.Ui.PointSubfunction("选择模型点", mode, 0, pt);
+            if (rc == posReturned)
             {
-                int[] mode = new int[] { 0, 0 };   // 0 = 显示捕捉点下拉，默认「自动判断点」
-                double[] pt = new double[3];
-                string cue = res.Absolute.Count == 0
-                    ? "选择模型点"
-                    : (multi ? "继续选模型点（取消结束）" : "选择模型点");
-                int rc = uf.Ui.PointSubfunction(cue, mode, 0, pt);
-                if (rc != posReturned)
-                {
-                    if (rc != 1 && rc != 2)   // 1=返回 2=取消；其它算异常
-                        res.Error = "点对话框返回异常代码 " + rc;
-                    break;
-                }
                 res.Absolute.Add(new double[] { pt[0], pt[1], pt[2] });
-                if (!multi) break;
+            }
+            else if (rc != 1 && rc != 2)       // 1=返回 2=取消；其它算异常
+            {
+                res.Error = "点对话框返回异常代码 " + rc;
             }
         }
         finally
