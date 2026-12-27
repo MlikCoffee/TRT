@@ -37,11 +37,19 @@ if exist "%TRT_STAGE_DIR%\TrtBlockUiPrototype.dll" (
 )
 
 set "TRT_UDOP=%TRT_RUNTIME_DIR%\TrtBlockUiPrototype.dll"
+set "TRT_TEST_PART=E:\APP\TRTrajectory\TRT1\Test\Test1_ui.prt"
 set "UGII_CAM_TEMPLATE_SET_DIR=E:\APP\TRTrajectory\TRT1\TRT\Document\Tool\NX MACH\"
 set "UGII_CAM_TEMPLATE_PART_METRIC_DIR=E:\APP\TRTrajectory\TRT1\TRT\Document\Tool\NX MACH\NewMode1\metric\"
 set "UGII_CAM_DEFAULT_TYPE_TEMPLATE=E:\APP\TRTrajectory\TRT1\TRT\Document\Tool\NX MACH\cam_general.opt"
 
 echo Launching a FRESH NX with TRT_UDOP = %TRT_UDOP%
 echo Test ONLY in this new NX window. Do not use an older NX window that was already open.
-start "" "D:\Program Files\Siemens\Designcenter2606\NXBIN\ugraf.exe"
+if exist "%TRT_TEST_PART%" (
+  echo Opening project test part: %TRT_TEST_PART%
+  start "" "D:\Program Files\Siemens\Designcenter2606\NXBIN\ugraf.exe" "%TRT_TEST_PART%"
+) else (
+  echo [WARN] Project test part not found: %TRT_TEST_PART%
+  echo Opening NX without a part.
+  start "" "D:\Program Files\Siemens\Designcenter2606\NXBIN\ugraf.exe"
+)
 endlocal

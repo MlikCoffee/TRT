@@ -46,7 +46,7 @@ dotnet build -c Designcenter2606
 
 - **关闭所有 NX 和 TRT**；任务管理器里确认已经没有 `ugraf.exe`。新版 bat 检测到已有 `ugraf.exe` 会直接提示并退出。
 - **只在 bat 新打开的 NX 里测试**；不要用之前已经开着的 NX——旧 NX 进程里的 `TRT_UDOP` 仍指向生产 UDOP，插件虽然能弹窗，但生成和「用户参数」不会走原型。
-- `Test1_ui` 磁盘副本里最后一个 MillUserDefined 是 `TRT_TRAJ_TEST`（之前未保存的 `TRT_OP_9` 已丢，不影响原型测试）。
+- 测试件已放在项目 **`E:\APP\TRTrajectory\TRT1\Test\Test1_ui.prt`**（`Test/` 已被 `.gitignore` 忽略，不进仓库）；bat 启动时会自动打开它。里面保留着测试后的状态：`TRT_TRAJ_TEST` 有 2 段边属性、刀轨 375.5635。
 - 运行：
 
 ```text
@@ -58,11 +58,12 @@ E:\APP\TRTrajectory\TRT1\TrtBlockUiPrototype\run_nx_prototype.bat
 ```text
 TRT_UDOP = E:\APP\TRTrajectory\TRT1\TrtBlockUiPrototype\bin\Designcenter2606\TrtBlockUiPrototype.dll
 UGII_CAM_TEMPLATE_SET_DIR / UGII_CAM_TEMPLATE_PART_METRIC_DIR / UGII_CAM_DEFAULT_TYPE_TEMPLATE = 项目模板目录
+TRT_TEST_PART = E:\APP\TRTrajectory\TRT1\Test\Test1_ui.prt（存在时自动打开）
 ```
 
 不改系统/用户环境变量；NX 默认端口 4567（TrtNxServer 仍会自动加载）。测完正常重开 NX（不跑 bat）就回到生产 UDOP。
 
-- 打开 `%TEMP%\TRT_UI_TEST\Test1_ui.prt`（或任意有「全功能加工」工序的部件）。
+- 项目测试件：`E:\APP\TRTrajectory\TRT1\Test\Test1_ui.prt`（原 `%TEMP%\TRT_UI_TEST\Test1_ui.prt` 已迁入；临时目录已清理）。以后测试副本统一放项目 `Test\`；只有临时缓存/构建中间产物才用 `%TEMP%`。
 - 目标工序解析顺序（日志会写 `target=... resolvedBy=...`）：
   1. UDOP `operName`（UserParams 路由固定是当前工序）；
   2. 环境变量 `TRT_PROTO_OP`（可在 bat 里放开注释 `set "TRT_PROTO_OP=TRT_OP_9"`）；
@@ -72,7 +73,7 @@ UGII_CAM_TEMPLATE_SET_DIR / UGII_CAM_TEMPLATE_PART_METRIC_DIR / UGII_CAM_DEFAULT
 
 ## 测试 A：插件 + 选边 + 手动生成
 
-1. NX 里 `文件 → 执行 → NX Open`（Ctrl+U），选 `bin\Designcenter2606\TrtBlockUiPrototype.dll`。
+1. NX 里 `文件 → 执行 → NX Open`，选 `bin\Designcenter2606\TrtBlockUiPrototype.dll`。
 2. 应弹出对话框「全功能加工 · 轨迹边（原型）」，里面只有一行「轨迹边（边/曲线）」选择块。
 3. 选 1–2 条边/曲线，点确定。插件只写属性并返回，**不会自动生成**（避免 NX user exit 线程被中止的报错）。
 4. 回到工序导航器，右键目标工序 →「生成」（或双击工序 → 点「生成」）。
