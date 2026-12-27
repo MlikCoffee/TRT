@@ -29,6 +29,8 @@
         <NXRoot Condition="'$(NXRoot)' == '' and '$(NX_ROOT)' != ''">$(NX_ROOT)</NXRoot>
         <NXRoot Condition="'$(NXRoot)' == ''">D:\Program Files\Siemens\Designcenter2606</NXRoot>
         <NXManagedCore>$(NXRoot)\NXBIN\managed</NXManagedCore>
+        <!-- 明确指定的 NXOpen 优先，防止 Document 里的 VT 旧版 DLL 通过候选程序集抢引用 -->
+        <AssemblySearchPaths>{HintPathFromItem};{CandidateAssemblyFiles};{TargetFrameworkDirectory};{RawFileName}</AssemblySearchPaths>
     </PropertyGroup>
 
     <!-- NX 内部 journal（Block UI Styler 生成），不参与 exe 编译 -->
