@@ -8,7 +8,7 @@
     TRT_PASSES (Integer) 条数
 
 怎么用：
-    1. 在 NX 里打开有 TRT_MILL_USER 工序的部件（当前工作部件）
+    1. 在 NX 里打开有 FULL-FEATURED_MACHINING 工序的部件（当前工作部件）
     2. 跑这个 .py → 给找到的工序设上面三个属性
     3. 点「生成」→ 消息框应显示 读到的属性: LEN=… STEP=… PASSES=…
     4. 改下面的 LEN/STEP/PASSES 再跑一次 → 再生成 → 刀路跟着变

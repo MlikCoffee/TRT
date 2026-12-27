@@ -198,8 +198,8 @@ internal static class OpCreate
             return false;
         }
 
-        // ---- MILL_USER（全功能加工）：设 CAM API 退出名 → 我们的 UDOP DLL ----
-        if (typeName == "generic_motion" && subtypeName == "MILL_USER")
+        // ---- 全功能加工（MillUserDefined，TRT 模板 / 兜底 generic_motion MILL_USER 都算）：设退出名 → UDOP DLL ----
+        if (newOp is NXOpen.CAM.MillUserDefined)
         {
             try
             {
@@ -209,11 +209,11 @@ internal static class OpCreate
                 NXObject res = ub.Commit();   // Commit 返回值必须接住
                 ub.Destroy();
                 if (res is NXOpen.CAM.Operation opAfter) newOp = opAfter;
-                log("[成功] MILL_USER：CAM API 退出名 = TRT_UDOP");
+                log("[成功] 全功能加工：CAM API 退出名 = TRT_UDOP");
             }
             catch (Exception ex)
             {
-                log("[警告] MILL_USER 设退出名失败: " + ex.Message);
+                log("[警告] 全功能加工设退出名失败: " + ex.Message);
             }
 
             if (settings != null) WriteMillUserAttributes(newOp, settings, log);
@@ -300,7 +300,7 @@ internal static class OpCreate
                 hint = "（平面铣：检查边界、底面、切削模式）";
             else if (subtypeName == "CAVITY_MILL" || subtypeName.StartsWith("ZLEVEL", StringComparison.Ordinal))
                 hint = "（型腔铣 / 等高：检查毛坯、切削层/深度）";
-            else if (typeName == "generic_motion")
+            else if (newOp is NXOpen.CAM.MillUserDefined)
                 hint = "（全功能加工：检查 UDOP 输出）";
             else
                 hint = "";

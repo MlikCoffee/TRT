@@ -19,7 +19,7 @@ import NXOpen
 import NXOpen.CAM
 
 ICON = r"E:\APP\TRTrajectory\TRT1\TRT\Icon\trt_cam_48.png"
-DISPLAY_NAME = "Full-featured Machining"
+DISPLAY_NAME = "FULL-FEATURED_MACHINING"
 TOOLTIP = DISPLAY_NAME
 TEXT1 = "全功能加工：刀路由 TRT 的 udop 程序生成。"
 TEXT2 = "参数存在工序属性里，重新生成时读出来。"

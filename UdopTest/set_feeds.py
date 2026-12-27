@@ -12,14 +12,14 @@
     （写成 fb.FeedCutBuilder() 会报 "…object is not callable"，已踩过）
 
 运行：NX 内 → 文件 → 执行 → NX Open → 选这个 .py
-适用：当前工作部件里名字叫 TRT_MILL_USER 的工序（找不到就用最后一条工序）
+适用：当前工作部件里名字叫 FULL-FEATURED_MACHINING 的工序（找不到就用最后一条工序）
 """
 
 import traceback
 import NXOpen
 import NXOpen.CAM
 
-OP_NAME = "TRT_MILL_USER"
+OP_NAME = "FULL-FEATURED_MACHINING"
 RPM = 3000.0
 FEED = 1000.0
 

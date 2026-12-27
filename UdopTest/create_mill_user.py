@@ -21,8 +21,8 @@ import NXOpen.UF
 
 
 EXIT_NAME = "TRT_UDOP"        # 环境变量名（值 = DLL 路径，我们已设好）
-OP_NAME = "TRT_MILL_USER"     # 系统名/模板子类型标识（不能带空格；NX 显示名用 UserName）
-DISPLAY_NAME = "Full-featured Machining"   # NX 里显示的名称（全功能加工）
+OP_NAME = "FULL-FEATURED_MACHINING"     # 系统名/模板子类型标识（NX 规范成大写；不能带空格）
+DISPLAY_NAME = "FULL-FEATURED_MACHINING"   # NX 里显示的名称（全功能加工）
 
 
 
