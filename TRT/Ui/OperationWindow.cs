@@ -24,7 +24,10 @@ public sealed class OperationWindow : Form
 
     private TextBox _txtName = null!;
     private ComboBox _cmbType = null!, _cmbTool = null!, _cmbPattern = null!, _cmbStepType = null!;
+    private ComboBox _cmbDepthType = null!;
     private NumericUpDown _numStep = null!, _numDepth = null!;
+    private NumericUpDown _numMinDepth = null!, _numTopDist = null!, _numFloorDist = null!;
+    private Label _lblDepthType = null!, _lblDepth = null!, _lblMinDepth = null!, _lblTopDist = null!, _lblFloorDist = null!, _lblCutTip = null!;
 
     // 进给率和速度页：全部用纯文本框（不用 NumericUpDown，避免右边的上下箭头/灰块）
     private TextBox _txtVc = null!, _txtFz = null!, _txtZ = null!;
@@ -201,6 +204,7 @@ public sealed class OperationWindow : Form
 
     private void SwitchPage(string key)
     {
+        if (key == "切削层") UpdateCutLevelPage();
         foreach (var kv in _pages) kv.Value.Visible = kv.Key == key;
     }
 
@@ -212,7 +216,7 @@ public sealed class OperationWindow : Form
         _pages["主要"] = BuildMainPage();
         _pages["几何体"] = BuildGeometryPage();
         _pages["进给率和速度"] = BuildFeedPage();
-        _pages["切削层"] = BuildTipPage("切削层", "切削深度、每刀深度等参数在「主要」页设置。");
+        _pages["切削层"] = BuildCutLevelPage();
         _pages["策略"] = BuildTipPage("策略", "陡峭/非陡峭策略、合并距离等，后续版本接入。");
         _pages["非切削移动"] = BuildTipPage("非切削移动", "进刀/退刀/转移/避让，后续版本接入。");
         _pages["选项"] = BuildTipPage("选项", "工序名称、程序组、方法组等。");
@@ -254,6 +258,7 @@ public sealed class OperationWindow : Form
             if (_cmbPattern != null)
                 _cmbPattern.SelectedIndex = SelectedOperationType == "平面铣" ? 2 : 0;
             RebuildGeometryPage();
+            UpdateCutLevelPage();
         };
         g1.Controls.Add(RowLabel("工序名称", 12, t1));
         g1.Controls.Add(RowLabel("工序类型", 12, t1 + 38));
@@ -261,7 +266,7 @@ public sealed class OperationWindow : Form
         g1.Controls.Add(_cmbType);
 
         // 刀轨设置
-        var g2 = Group("刀轨设置", 0, 128, 760, 268, out int t2);
+        var g2 = Group("刀轨设置", 0, 128, 760, 226, out int t2);
         int y = t2;
         _cmbTool = new ComboBox { Location = new Point(430, y), Size = new Size(300, 28), DropDownStyle = ComboBoxStyle.DropDownList };
 
@@ -297,15 +302,116 @@ public sealed class OperationWindow : Form
         _numStep = new NumericUpDown { Location = new Point(430, y), Size = new Size(300, 28), DecimalPlaces = 2, Maximum = 10000, Minimum = 0.01m, Value = 70, TextAlign = HorizontalAlignment.Right };
         g2.Controls.Add(RowLabel("步距 mm", 12, y));
         g2.Controls.Add(_numStep);
-        y += 42;
-
-        _numDepth = new NumericUpDown { Location = new Point(430, y), Size = new Size(300, 28), DecimalPlaces = 2, Maximum = 1000, Minimum = 0.01m, Value = 1, TextAlign = HorizontalAlignment.Right };
-        g2.Controls.Add(RowLabel("每刀深度 mm", 12, y));
-        g2.Controls.Add(_numDepth);
 
         page.Controls.Add(g1);
         page.Controls.Add(g2);
         return page;
+    }
+
+    private Panel BuildCutLevelPage()
+    {
+        var page = new Panel { BackColor = Theme.WindowBg };
+        var g = Group("切削层", 0, 0, 760, 520, out int t);
+        int y = t;
+
+        _cmbDepthType = new ComboBox { Location = new Point(430, y), Size = new Size(300, 28), DropDownStyle = ComboBoxStyle.DropDownList };
+        _lblDepthType = RowLabel("切削深度模式", 12, y);
+        g.Controls.Add(_lblDepthType);
+        g.Controls.Add(_cmbDepthType);
+        y += 46;
+
+        _numDepth = new NumericUpDown { Location = new Point(430, y), Size = new Size(300, 28), DecimalPlaces = 2, Maximum = 1000, Minimum = 0.01m, Value = 1, TextAlign = HorizontalAlignment.Right };
+        _lblDepth = RowLabel("每刀深度 mm", 12, y);
+        g.Controls.Add(_lblDepth);
+        g.Controls.Add(_numDepth);
+        y += 46;
+
+        _numMinDepth = new NumericUpDown { Location = new Point(430, y), Size = new Size(300, 28), DecimalPlaces = 2, Maximum = 1000, Minimum = 0, Value = 0, TextAlign = HorizontalAlignment.Right };
+        _lblMinDepth = RowLabel("最小深度 mm", 12, y);
+        g.Controls.Add(_lblMinDepth);
+        g.Controls.Add(_numMinDepth);
+        y += 46;
+
+        _numTopDist = new NumericUpDown { Location = new Point(430, y), Size = new Size(300, 28), DecimalPlaces = 2, Maximum = 1000, Minimum = 0, Value = 0, TextAlign = HorizontalAlignment.Right };
+        _lblTopDist = RowLabel("离顶面距离 mm", 12, y);
+        g.Controls.Add(_lblTopDist);
+        g.Controls.Add(_numTopDist);
+        y += 46;
+
+        _numFloorDist = new NumericUpDown { Location = new Point(430, y), Size = new Size(300, 28), DecimalPlaces = 2, Maximum = 1000, Minimum = 0, Value = 0, TextAlign = HorizontalAlignment.Right };
+        _lblFloorDist = RowLabel("离底面距离 mm", 12, y);
+        g.Controls.Add(_lblFloorDist);
+        g.Controls.Add(_numFloorDist);
+        y += 56;
+
+        _lblCutTip = new Label
+        {
+            Text = "",
+            AutoSize = true,
+            MaximumSize = new Size(720, 0),
+            Location = new Point(12, y),
+            ForeColor = Theme.TextMuted
+        };
+        g.Controls.Add(_lblCutTip);
+
+        page.Controls.Add(g);
+        UpdateCutLevelPage();
+        return page;
+    }
+
+    /// <summary>
+    /// 切削层页按工序类型切换：
+    ///   平面铣        → 恒定 / 仅底面 / 用户定义 + 公共/最小/离顶/离底
+    ///   型腔铣 / 等高 → 恒定 / 最优化 / 仅底面 + 每刀深度
+    ///   用户定义铣    → 不适用（UDOP 自己处理深度）
+    /// </summary>
+    private void UpdateCutLevelPage()
+    {
+        if (_cmbDepthType == null || _lblCutTip == null) return;
+
+        string opType = SelectedOperationType;
+        bool isPlanar = opType == "平面铣";
+        bool is3D = opType == "型腔铣" || opType == "等高轮廓铣";
+        bool showMain = isPlanar || is3D;
+
+        string wanted = _cmbDepthType.SelectedItem?.ToString() ?? "恒定";
+        _cmbDepthType.Items.Clear();
+        if (isPlanar) _cmbDepthType.Items.AddRange(new object[] { "恒定", "仅底面", "用户定义" });
+        else if (is3D) _cmbDepthType.Items.AddRange(new object[] { "恒定", "最优化", "仅底面" });
+        if (_cmbDepthType.Items.Count > 0)
+        {
+            int idx = _cmbDepthType.Items.IndexOf(wanted);
+            _cmbDepthType.SelectedIndex = idx >= 0 ? idx : 0;
+        }
+
+        _lblDepthType.Visible = _cmbDepthType.Visible = showMain;
+        _lblDepth.Visible = _numDepth.Visible = showMain;
+        _lblDepth.Text = isPlanar ? "公共每刀深度 mm" : "每刀深度 mm";
+        _lblMinDepth.Visible = _numMinDepth.Visible = isPlanar;
+        _lblTopDist.Visible = _numTopDist.Visible = isPlanar;
+        _lblFloorDist.Visible = _numFloorDist.Visible = isPlanar;
+
+        if (isPlanar)
+        {
+            _lblCutTip.Location = new Point(12, 324);
+            _lblCutTip.Text = "平面铣切削层：\r\n" +
+                "  · 恒定：按「公共每刀深度」逐层下切；\r\n" +
+                "  · 仅底面：只切到底面（FloorOnly）；\r\n" +
+                "  · 用户定义：用 公共 / 最小深度 / 离顶面 / 离底面 四个值控制。";
+        }
+        else if (is3D)
+        {
+            _lblCutTip.Location = new Point(12, 130);
+            _lblCutTip.Text = "型腔铣 / 等高轮廓铣：\r\n" +
+                "  · 恒定：按「每刀深度」逐层下切；\r\n" +
+                "  · 最优化：由 NX 自动优化每刀深度；\r\n" +
+                "  · 仅底面：只切到底面。";
+        }
+        else
+        {
+            _lblCutTip.Location = new Point(12, 38);
+            _lblCutTip.Text = "用户定义铣：切削深度由 UDOP 自己处理，这里不使用 NX 切削层参数。";
+        }
     }
 
     private Panel BuildGeometryPage()
@@ -898,7 +1004,11 @@ public sealed class OperationWindow : Form
             CutPattern = _cmbPattern.SelectedItem?.ToString() ?? "跟随部件",
             StepoverType = _cmbStepType.SelectedItem?.ToString() ?? "恒定",
             Stepover = _numStep.Value,
+            CutDepthType = _cmbDepthType.SelectedItem?.ToString() ?? "恒定",
             DepthPerCut = _numDepth.Value,
+            MinDepth = _numMinDepth.Value,
+            TopDistance = _numTopDist.Value,
+            FloorDistance = _numFloorDist.Value,
             SpindleRpm = ParseDec(_txtRpm.Text, 3000),
             FeedRate = ParseDec(_txtFeed.Text, 1000)
         };

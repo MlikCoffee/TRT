@@ -1431,41 +1431,57 @@ internal static class OpCreate
         }
 
         // 切削深度：模式 + 值
-        // 注意：界面上的「公共每刀切削深度」实际是 CutLevel.GlobalDepthPerCut，
-        //       不是 builder.DepthPerCut（那个是个别属性，改了界面上看不出来）
+        // 平面铣 CutLevelPlanar 和 3D 基类 CutLevel 是两套枚举/字段，必须分开写：
+        //   平面铣：CutLevelPlanar.Types + CommonDepth / MinimumDepth / DistanceFromTop / DistanceFromFloor
+        //   3D    ：CutLevel.Types + GlobalDepthPerCut（StepoverBuilder）
         object? cutLevel = GetProp(builder, "CutLevel");
         if (cutLevel != null)
         {
-            string depthEnum = MapCutDepthType(st.CutDepthType);
-            bool typeOk, valueOk;
-
             if (cutLevel is NXOpen.CAM.CutLevelPlanar planarLevel)
             {
-                // 平面铣的 CutLevel 是 CutLevelPlanar，类型枚举和基类不是同一个：
-                // 用 CutLevel.Types 去写会类型不匹配（异常被 SetEnumProp 吞掉），
-                // 界面上就一直停在「用户定义 0」。值也不是 GlobalDepthPerCut，
-                // 而是 CommonDepth（界面上的「公共」深度）。
-                typeOk = SetEnumProp(planarLevel, "CutLevelType",
+                string depthEnum = MapPlanarCutDepthType(st.CutDepthType);
+                bool typeOk = SetEnumProp(planarLevel, "CutLevelType",
                     typeof(NXOpen.CAM.CutLevelPlanar.Types), depthEnum);
-                valueOk = SetInheritableDouble(planarLevel, "CommonDepth", (double)st.DepthPerCut);
+                bool valueOk = true;
+                string detail;
+                if (st.CutDepthType == "用户定义")
+                {
+                    bool commonOk = SetInheritableDouble(planarLevel, "CommonDepth", (double)st.DepthPerCut);
+                    bool minOk = SetInheritableDouble(planarLevel, "MinimumDepth", (double)st.MinDepth);
+                    bool topOk = SetInheritableDouble(planarLevel, "DistanceFromTop", (double)st.TopDistance);
+                    bool floorOk = SetInheritableDouble(planarLevel, "DistanceFromFloor", (double)st.FloorDistance);
+                    valueOk = commonOk && minOk && topOk && floorOk;
+                    detail = $"，公共={st.DepthPerCut} 最小={st.MinDepth} 离顶={st.TopDistance} 离底={st.FloorDistance}";
+                }
+                else if (st.CutDepthType == "恒定")
+                {
+                    valueOk = SetInheritableDouble(planarLevel, "CommonDepth", (double)st.DepthPerCut);
+                    detail = $"，公共={st.DepthPerCut}";
+                }
+                else
+                {
+                    detail = "（仅底面，不需要每刀深度）";
+                }
+                log($"  切削深度: {st.CutDepthType} ({depthEnum}){detail}" +
+                    (typeOk && valueOk ? "" : "  [警告] 部分未写入"));
             }
             else
             {
-                typeOk = SetEnumProp(cutLevel, "CutLevelType",
+                string depthEnum = MapCutDepthType(st.CutDepthType);
+                bool typeOk = SetEnumProp(cutLevel, "CutLevelType",
                     typeof(NXOpen.CAM.CutLevel.Types), depthEnum);
-
                 object? globalDepth = GetProp(cutLevel, "GlobalDepthPerCut");   // StepoverBuilder
-                valueOk = false;
-                if (globalDepth != null)
+                bool valueOk = true;
+                if (globalDepth != null && st.CutDepthType == "恒定")
                 {
                     SetEnumProp(globalDepth, "StepoverType",
                         typeof(NXOpen.CAM.StepoverBuilder.StepoverTypes), "Constant");
                     valueOk = SetInheritableDouble(globalDepth, "DistanceBuilder", (double)st.DepthPerCut);
                 }
+                log($"  切削深度: {st.CutDepthType} ({depthEnum})" +
+                    (st.CutDepthType == "恒定" ? $" = {st.DepthPerCut}" : "（自动/仅底面，不指定每刀深度）") +
+                    (typeOk && valueOk ? "" : "  [警告] 部分未写入"));
             }
-
-            log($"  切削深度: {st.CutDepthType} ({depthEnum}) = {st.DepthPerCut}" +
-                (typeOk && valueOk ? "" : "  [警告] 部分未写入"));
         }
         else
         {
@@ -1585,6 +1601,15 @@ internal static class OpCreate
         "恒定" => "Constant",
         "最优化" => "Optimized",
         "仅底面" => "RangeBottom",
+        _ => "Constant"
+    };
+
+    /// <summary>平面铣 CutLevelPlanar.Types 与 3D 基类枚举不同：仅底面=FloorOnly，用户定义=UserDefined。</summary>
+    private static string MapPlanarCutDepthType(string cn) => cn switch
+    {
+        "恒定" => "Constant",
+        "仅底面" => "FloorOnly",
+        "用户定义" => "UserDefined",
         _ => "Constant"
     };
 

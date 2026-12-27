@@ -30,6 +30,11 @@ public sealed class ToolpathSettings
     public decimal StockSide = 0.0m;
     public decimal StockFloor = 0.0m;
     public decimal DepthPerCut = 1.0m;
+
+    /// <summary>平面铣「用户定义」切削深度：最小深度 / 离顶面距离 / 离底面距离（mm）</summary>
+    public decimal MinDepth = 0.0m;
+    public decimal TopDistance = 0.0m;
+    public decimal FloorDistance = 0.0m;
     public decimal FeedRate = 1000m;
     public decimal SpindleRpm = 3000m;
 
