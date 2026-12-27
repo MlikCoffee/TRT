@@ -215,6 +215,8 @@ internal static class OpCreate
             {
                 log("[警告] MILL_USER 设退出名失败: " + ex.Message);
             }
+
+            if (settings != null) WriteMillUserAttributes(newOp, settings, log);
         }
 
         // ---- 切削区域（写在工序的 CutAreaGeometry 上）----
@@ -309,6 +311,42 @@ internal static class OpCreate
         }
         log(ok ? "[成功] 刀路已生成" : "❌ 刀路为空（几何或参数未设置）");
         return ok;
+    }
+
+    /// <summary>
+    /// B 新工序（MILL_USER）自己的参数 → 工序属性；Generate 时 udop() 读。
+    ///   · 试验 DLL 现有：TRT_LEN / TRT_STEP / TRT_PASSES
+    ///   · 新增切削层：TRT_Z_MODE / TRT_Z_VALUES（绝对）/ TRT_Z0 / TRT_ZSTEP / TRT_ZCOUNT（增量）
+    /// 第一版先数值；选模型点取 Z 后续接。
+    /// </summary>
+    private static void WriteMillUserAttributes(NXOpen.CAM.Operation op, ToolpathSettings st, Action<string> log)
+    {
+        try
+        {
+            string zMode = st.ZMode == "增量" ? "INC" : "ABS";
+            string zValues = string.IsNullOrWhiteSpace(st.ZValues) ? "0" : st.ZValues.Trim();
+
+#pragma warning disable CS0618   // 旧 SetAttribute / GetRealAttribute 是测通的那套属性接口；UDOP 用同名读取
+            op.SetAttribute("TRT_LEN", 20.0);
+            op.SetAttribute("TRT_STEP", (double)st.Stepover);
+            op.SetAttribute("TRT_PASSES", 1);
+            op.SetAttribute("TRT_Z_MODE", zMode);
+            op.SetAttribute("TRT_Z_VALUES", zValues);
+            op.SetAttribute("TRT_Z0", (double)st.Z0);
+            op.SetAttribute("TRT_ZSTEP", (double)st.ZStep);
+            op.SetAttribute("TRT_ZCOUNT", st.ZCount);
+#pragma warning restore CS0618
+
+            string zDesc = zMode == "INC"
+                ? $"INC 起始Z={st.Z0} 每层={st.ZStep} 层数={st.ZCount}"
+                : $"ABS Z=[{zValues}]";
+            log($"  UDOP 参数已写工序属性: TRT_LEN=20 TRT_STEP={st.Stepover} TRT_PASSES=1；{zDesc}");
+        }
+        catch (Exception ex)
+        {
+            Exception actual = ex.InnerException ?? ex;
+            log($"  [警告] 写 UDOP 工序属性失败: {actual.GetType().Name}: {actual.Message}");
+        }
     }
 
     /// <summary>

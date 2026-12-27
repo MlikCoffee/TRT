@@ -29,6 +29,13 @@ public sealed class OperationWindow : Form
     private NumericUpDown _numMinDepth = null!, _numTopDist = null!, _numFloorDist = null!;
     private Label _lblDepthType = null!, _lblDepth = null!, _lblMinDepth = null!, _lblTopDist = null!, _lblFloorDist = null!, _lblCutTip = null!;
 
+    // 用户定义铣（B 新工序）自己的深度/切削层字段
+    private Panel _cutNxGroup = null!, _cutUserPanel = null!;
+    private ComboBox _cmbZMode = null!;
+    private TextBox _txtZValues = null!;
+    private NumericUpDown _numZ0 = null!, _numZStep = null!, _numZCount = null!;
+    private Label _lblZValues = null!, _lblZ0 = null!, _lblZStep = null!, _lblZCount = null!, _lblZTip = null!;
+
     // 进给率和速度页：全部用纯文本框（不用 NumericUpDown，避免右边的上下箭头/灰块）
     private TextBox _txtVc = null!, _txtFz = null!, _txtZ = null!;
     private TextBox _txtRpm = null!, _txtFeed = null!;
@@ -312,6 +319,7 @@ public sealed class OperationWindow : Form
     {
         var page = new Panel { BackColor = Theme.WindowBg };
         var g = Group("切削层", 0, 0, 760, 520, out int t);
+        _cutNxGroup = g;
         int y = t;
 
         _cmbDepthType = new ComboBox { Location = new Point(430, y), Size = new Size(300, 28), DropDownStyle = ComboBoxStyle.DropDownList };
@@ -355,8 +363,78 @@ public sealed class OperationWindow : Form
         g.Controls.Add(_lblCutTip);
 
         page.Controls.Add(g);
+
+        // ---- 用户定义铣（B 新工序）自己的切削层 ----
+        _cutUserPanel = new Panel { Location = new Point(0, 0), Size = new Size(760, 520), BackColor = Color.White, Visible = false };
+        var gu = Group("切削层（用户定义铣 / B 新工序）", 0, 0, 760, 520, out int tu);
+        int yu = tu;
+
+        _cmbZMode = new ComboBox { Location = new Point(430, yu), Size = new Size(300, 28), DropDownStyle = ComboBoxStyle.DropDownList };
+        _cmbZMode.Items.AddRange(new object[] { "绝对", "增量" });
+        _cmbZMode.SelectedIndex = 0;
+        gu.Controls.Add(RowLabel("深度模式", 12, yu));
+        gu.Controls.Add(_cmbZMode);
+        yu += 46;
+
+        _txtZValues = new TextBox { Location = new Point(430, yu), Size = new Size(300, 28), Text = "0" };
+        _lblZValues = RowLabel("Z 列表 mm（逗号分隔）", 12, yu);
+        gu.Controls.Add(_lblZValues);
+        gu.Controls.Add(_txtZValues);
+        yu += 46;
+
+        _numZ0 = new NumericUpDown { Location = new Point(430, yu), Size = new Size(300, 28), DecimalPlaces = 3, Maximum = 10000, Minimum = -10000, Value = 0, TextAlign = HorizontalAlignment.Right };
+        _lblZ0 = RowLabel("起始 Z mm", 12, yu);
+        gu.Controls.Add(_lblZ0);
+        gu.Controls.Add(_numZ0);
+        yu += 46;
+
+        _numZStep = new NumericUpDown { Location = new Point(430, yu), Size = new Size(300, 28), DecimalPlaces = 3, Maximum = 1000, Minimum = 0.001m, Value = 1, TextAlign = HorizontalAlignment.Right };
+        _lblZStep = RowLabel("每层深度 mm", 12, yu);
+        gu.Controls.Add(_lblZStep);
+        gu.Controls.Add(_numZStep);
+        yu += 46;
+
+        _numZCount = new NumericUpDown { Location = new Point(430, yu), Size = new Size(300, 28), DecimalPlaces = 0, Maximum = 1000, Minimum = 1, Value = 1, TextAlign = HorizontalAlignment.Right };
+        _lblZCount = RowLabel("层数", 12, yu);
+        gu.Controls.Add(_lblZCount);
+        gu.Controls.Add(_numZCount);
+        yu += 56;
+
+        _lblZTip = new Label
+        {
+            Text = "",
+            AutoSize = true,
+            MaximumSize = new Size(720, 0),
+            Location = new Point(12, 130),
+            ForeColor = Theme.TextMuted
+        };
+        gu.Controls.Add(_lblZTip);
+        _cmbZMode.SelectedIndexChanged += (_, _) => UpdateUserZFields();
+
+        _cutUserPanel.Controls.Add(gu);
+        page.Controls.Add(_cutUserPanel);
+
         UpdateCutLevelPage();
         return page;
+    }
+
+    /// <summary>用户定义铣切削层：绝对=Z 列表；增量=起始 Z + 每层深度 + 层数。</summary>
+    private void UpdateUserZFields()
+    {
+        if (_cmbZMode == null || _lblZTip == null) return;
+        bool abs = _cmbZMode.SelectedIndex <= 0;
+
+        _lblZValues.Visible = _txtZValues.Visible = abs;
+        _lblZ0.Visible = _numZ0.Visible = !abs;
+        _lblZStep.Visible = _numZStep.Visible = !abs;
+        _lblZCount.Visible = _numZCount.Visible = !abs;
+
+        _lblZTip.Location = new Point(12, abs ? 130 : 268);
+        _lblZTip.Text = "B 新工序（用户定义铣）切削层：\r\n" +
+            "  · 绝对：填 Z 列表（相对 MCS，mm），如 0, 1.5, 3；\r\n" +
+            "  · 增量：从「起始 Z」开始，每层下「每层深度」，共「层数」层；\r\n" +
+            "  · 现有试验线会按每一层 Z 各画一遍（每层切削线，层间下刀暂不接）。\r\n" +
+            "  · 后续再接：选模型点取 Z / 选边曲线 / 搅拌头针长肩径联动。";
     }
 
     /// <summary>
@@ -372,7 +450,18 @@ public sealed class OperationWindow : Form
         string opType = SelectedOperationType;
         bool isPlanar = opType == "平面铣";
         bool is3D = opType == "型腔铣" || opType == "等高轮廓铣";
+        bool isUser = opType == "用户定义铣";
         bool showMain = isPlanar || is3D;
+
+        if (isUser)
+        {
+            if (_cutNxGroup != null) _cutNxGroup.Visible = false;
+            if (_cutUserPanel != null) _cutUserPanel.Visible = true;
+            UpdateUserZFields();
+            return;
+        }
+        if (_cutNxGroup != null) _cutNxGroup.Visible = true;
+        if (_cutUserPanel != null) _cutUserPanel.Visible = false;
 
         string wanted = _cmbDepthType.SelectedItem?.ToString() ?? "恒定";
         _cmbDepthType.Items.Clear();
@@ -399,18 +488,13 @@ public sealed class OperationWindow : Form
                 "  · 仅底面：只切到底面（FloorOnly）；\r\n" +
                 "  · 用户定义：用 公共 / 最小深度 / 离顶面 / 离底面 四个值控制。";
         }
-        else if (is3D)
+        else
         {
             _lblCutTip.Location = new Point(12, 130);
             _lblCutTip.Text = "型腔铣 / 等高轮廓铣：\r\n" +
                 "  · 恒定：按「每刀深度」逐层下切；\r\n" +
                 "  · 最优化：由 NX 自动优化每刀深度；\r\n" +
                 "  · 仅底面：只切到底面。";
-        }
-        else
-        {
-            _lblCutTip.Location = new Point(12, 38);
-            _lblCutTip.Text = "用户定义铣：切削深度由 UDOP 自己处理，这里不使用 NX 切削层参数。";
         }
     }
 
@@ -1009,6 +1093,11 @@ public sealed class OperationWindow : Form
             MinDepth = _numMinDepth.Value,
             TopDistance = _numTopDist.Value,
             FloorDistance = _numFloorDist.Value,
+            ZMode = _cmbZMode.SelectedItem?.ToString() ?? "绝对",
+            ZValues = _txtZValues.Text?.Trim() ?? "0",
+            Z0 = _numZ0.Value,
+            ZStep = _numZStep.Value,
+            ZCount = (int)_numZCount.Value,
             SpindleRpm = ParseDec(_txtRpm.Text, 3000),
             FeedRate = ParseDec(_txtFeed.Text, 1000)
         };
