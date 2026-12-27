@@ -246,6 +246,16 @@ internal static class OpCreate
         if (hasBoundary && !boundaryInGroup)
             AssignPlanarBoundary(setup, ref newOp, boundaryTags!, log);
 
+        // ---- 平面铣：开放边界 + 跟随部件 = 空刀轨（录制件 980001），强制轮廓 ----
+        // 本工具建的是 Open 边界；NX 原生录制件里默认「跟随部件」生成失败，
+        // 改成「轮廓 (Profile)」后才生成 144mm 刀轨。
+        if (typeName == "mill_planar" && subtypeName == "PLANAR_MILL" &&
+            hasBoundary && settings != null && settings.CutPattern != "轮廓")
+        {
+            log($"[平面铣] 开放边界不能使用「{settings.CutPattern}」生成刀路，切削模式改为「轮廓」");
+            settings.CutPattern = "轮廓";
+        }
+
         // ---- 应用切削参数 ----
         if (settings != null)
         {
@@ -1529,16 +1539,31 @@ internal static class OpCreate
         if (cutLevel != null)
         {
             string depthEnum = MapCutDepthType(st.CutDepthType);
-            bool typeOk = SetEnumProp(cutLevel, "CutLevelType",
-                typeof(NXOpen.CAM.CutLevel.Types), depthEnum);
+            bool typeOk, valueOk;
 
-            object? globalDepth = GetProp(cutLevel, "GlobalDepthPerCut");   // StepoverBuilder
-            bool valueOk = false;
-            if (globalDepth != null)
+            if (cutLevel is NXOpen.CAM.CutLevelPlanar planarLevel)
             {
-                SetEnumProp(globalDepth, "StepoverType",
-                    typeof(NXOpen.CAM.StepoverBuilder.StepoverTypes), "Constant");
-                valueOk = SetInheritableDouble(globalDepth, "DistanceBuilder", (double)st.DepthPerCut);
+                // 平面铣的 CutLevel 是 CutLevelPlanar，类型枚举和基类不是同一个：
+                // 用 CutLevel.Types 去写会类型不匹配（异常被 SetEnumProp 吞掉），
+                // 界面上就一直停在「用户定义 0」。值也不是 GlobalDepthPerCut，
+                // 而是 CommonDepth（界面上的「公共」深度）。
+                typeOk = SetEnumProp(planarLevel, "CutLevelType",
+                    typeof(NXOpen.CAM.CutLevelPlanar.Types), depthEnum);
+                valueOk = SetInheritableDouble(planarLevel, "CommonDepth", (double)st.DepthPerCut);
+            }
+            else
+            {
+                typeOk = SetEnumProp(cutLevel, "CutLevelType",
+                    typeof(NXOpen.CAM.CutLevel.Types), depthEnum);
+
+                object? globalDepth = GetProp(cutLevel, "GlobalDepthPerCut");   // StepoverBuilder
+                valueOk = false;
+                if (globalDepth != null)
+                {
+                    SetEnumProp(globalDepth, "StepoverType",
+                        typeof(NXOpen.CAM.StepoverBuilder.StepoverTypes), "Constant");
+                    valueOk = SetInheritableDouble(globalDepth, "DistanceBuilder", (double)st.DepthPerCut);
+                }
             }
 
             log($"  切削深度: {st.CutDepthType} ({depthEnum}) = {st.DepthPerCut}" +

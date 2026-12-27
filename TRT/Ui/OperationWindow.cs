@@ -245,7 +245,13 @@ public sealed class OperationWindow : Form
         _cmbType.Items.AddRange(new object[] { "平面铣", "型腔铣", "等高轮廓铣", "用户定义铣" });
         _cmbType.SelectedIndex = 0;
         // 工序类型变了 → 几何体页跟着变（平面铣：边界+底面；型腔/等高：切削区域）
-        _cmbType.SelectedIndexChanged += (_, _) => RebuildGeometryPage();
+        // 平面铣用开放边界，默认必须「轮廓」；跟随部件/跟随周边会生成空刀轨。
+        _cmbType.SelectedIndexChanged += (_, _) =>
+        {
+            if (_cmbPattern != null)
+                _cmbPattern.SelectedIndex = SelectedOperationType == "平面铣" ? 2 : 0;
+            RebuildGeometryPage();
+        };
         g1.Controls.Add(RowLabel("工序名称", 12, t1));
         g1.Controls.Add(RowLabel("工序类型", 12, t1 + 38));
         g1.Controls.Add(_txtName);
@@ -273,7 +279,7 @@ public sealed class OperationWindow : Form
 
         _cmbPattern = new ComboBox { Location = new Point(430, y), Size = new Size(300, 28), DropDownStyle = ComboBoxStyle.DropDownList };
         _cmbPattern.Items.AddRange(new object[] { "跟随部件", "跟随周边", "轮廓" });
-        _cmbPattern.SelectedIndex = 0;
+        _cmbPattern.SelectedIndex = 2;   // 平面铣默认轮廓（开放边界不能用跟随部件）
         g2.Controls.Add(RowLabel("切削模式", 12, y));
         g2.Controls.Add(_cmbPattern);
         y += 42;
