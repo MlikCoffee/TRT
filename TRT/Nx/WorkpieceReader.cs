@@ -144,7 +144,14 @@ internal static class WorkpieceReader
 
         try { objectCount = ReadObjects(blank).Count; } catch { }
         kind = BlankKind(blank.BlankDefinitionType);
-        return blank.BlankToggleValue || objectCount > 0;
+        // FromGeometry 但 GeometryList 里 0 个对象 = 空壳（NX 默认可能是这种状态），
+        // 不能算已有毛坯；只有真选了毛坯几何体才算。
+        if (objectCount > 0) return true;
+        if (blank.BlankDefinitionType == GeometryGroup.BlankDefinitionTypes.FromGeometry)
+            return false;
+
+        // AutoBlock / 偏置 / IPW 等虚拟毛坯：BlankToggleValue=true 就算已有。
+        return blank.BlankToggleValue;
     }
 
     private static void ReadMcs(CAMSetup setup, NCGroup wp, WorkpieceInfo info, Action<string>? log)

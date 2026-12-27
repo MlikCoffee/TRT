@@ -297,7 +297,7 @@ internal static class OpCreate
             if (typeName == "mill_planar")
                 hint = "（平面铣：检查边界、底面、切削模式）";
             else if (subtypeName == "CAVITY_MILL" || subtypeName.StartsWith("ZLEVEL", StringComparison.Ordinal))
-                hint = "（型腔铣 / 等高：检查是否指定了切削区域）";
+                hint = "（型腔铣 / 等高：检查毛坯、切削层/深度）";
             else if (typeName == "generic_motion")
                 hint = "（用户定义铣：检查 UDOP 输出）";
             else
