@@ -544,7 +544,7 @@ public sealed partial class MainForm : Form
     }
 
     /// <summary>
-    /// 用户定义铣切削层：用 NX「点」对话框（捕捉点）从模型取点，按 WORKPIECE 的 MCS 换算 Z。
+    /// 全功能加工切削层：用 NX「点」对话框（捕捉点）从模型取点，按 WORKPIECE 的 MCS 换算 Z。
     /// 每次点「选模型点」只取一个点，点「确定」后立即返回 TRT：
     ///   · 绝对模式：该点 Z 并入 Z 列表；要多层就再点一次「选模型点」；
     ///   · 增量模式：该点 Z 作为起始 Z。
@@ -1387,7 +1387,7 @@ public sealed partial class MainForm : Form
         "平面铣" => ("mill_planar", "PLANAR_MILL"),
         "型腔铣" => ("mill_contour", "CAVITY_MILL"),
         "等高轮廓铣" => ("mill_contour", "ZLEVEL_PROFILE_STEEP"),
-        "用户定义铣" => ("generic_motion", "MILL_USER"),
+        "全功能加工" => ("generic_motion", "MILL_USER"),
         "曲面轮廓" => ("mill_contour", "AREA_MILL"),
         "孔铣" => ("mill_planar", "PLANAR_PROFILING"),
         _ => ("mill_planar", "PLANAR_MILL")

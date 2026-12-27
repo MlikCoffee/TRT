@@ -38,7 +38,7 @@ public sealed class ToolpathSettings
     public decimal TopDistance = 0.0m;
     public decimal FloorDistance = 0.0m;
 
-    /// <summary>用户定义铣（B 新工序）自己的切削层：绝对 Z 列表 / 增量 起始Z+每层深+层数</summary>
+    /// <summary>全功能加工（B 新工序）自己的切削层：绝对 Z 列表 / 增量 起始Z+每层深+层数</summary>
     public string ZMode = "绝对";     // 绝对 / 增量
     public string ZValues = "0";     // 绝对模式的 Z 列表（逗号分隔，相对 MCS）
     public decimal Z0 = 0.0m;

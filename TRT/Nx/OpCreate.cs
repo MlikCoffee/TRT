@@ -198,7 +198,7 @@ internal static class OpCreate
             return false;
         }
 
-        // ---- MILL_USER（用户定义铣）：设 CAM API 退出名 → 我们的 UDOP DLL ----
+        // ---- MILL_USER（全功能加工）：设 CAM API 退出名 → 我们的 UDOP DLL ----
         if (typeName == "generic_motion" && subtypeName == "MILL_USER")
         {
             try
@@ -301,7 +301,7 @@ internal static class OpCreate
             else if (subtypeName == "CAVITY_MILL" || subtypeName.StartsWith("ZLEVEL", StringComparison.Ordinal))
                 hint = "（型腔铣 / 等高：检查毛坯、切削层/深度）";
             else if (typeName == "generic_motion")
-                hint = "（用户定义铣：检查 UDOP 输出）";
+                hint = "（全功能加工：检查 UDOP 输出）";
             else
                 hint = "";
             string status = "";
@@ -1413,7 +1413,7 @@ internal static class OpCreate
 
         if (builder == null)
         {
-            // 没有专用 builder 的工序（如 MILL_USER 用户定义铣）：
+            // 没有专用 builder 的工序（如 MILL_USER 全功能加工）：
             // 用 FeedsBuilder 设进给 / 主轴转速（2026-12-15 实测）
             bool fbOk = TryApplyFeedsBuilder(setup, ref op, st, log);
             log(fbOk

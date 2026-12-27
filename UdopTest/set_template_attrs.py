@@ -19,8 +19,9 @@ import NXOpen
 import NXOpen.CAM
 
 ICON = r"E:\APP\TRTrajectory\TRT1\TRT\Icon\trt_cam_48.png"
-TOOLTIP = "TRT 自定义铣（MILL_USER）"
-TEXT1 = "TRT 自定义工序：刀路由 TRT 的 udop 程序生成。"
+DISPLAY_NAME = "Full-featured Machining"
+TOOLTIP = DISPLAY_NAME
+TEXT1 = "全功能加工：刀路由 TRT 的 udop 程序生成。"
 TEXT2 = "参数存在工序属性里，重新生成时读出来。"
 TEXT3 = ""
 
@@ -87,6 +88,11 @@ def main():
 
     for t in targets:
         p("工序: %s (%s)" % (t.Name, type(t).__name__))
+        try:
+            t.UserName = DISPLAY_NAME
+            p("  [成功] UserName = %s" % t.UserName)
+        except Exception as e:
+            p("  [失败] UserName: %s" % e)
         for title, value in (("CAM_ICON", ICON), ("CAM_TOOLTIP", TOOLTIP),
                              ("CAM_TEXT", TEXT1), ("CAM_TEXT2", TEXT2),
                              ("CAM_TEXT3", TEXT3)):
@@ -96,7 +102,7 @@ def main():
             except Exception as e:
                 p("  [失败] %s: %s" % (title, e))
         try:
-            p("  读回: CAM_TOOLTIP=%s" % t.GetStringAttribute("CAM_TOOLTIP"))
+            p("  读回: Name=%s UserName=%s CAM_TOOLTIP=%s" % (t.Name, t.UserName, t.GetStringAttribute("CAM_TOOLTIP")))
             p("  读回: CAM_ICON=%s" % t.GetStringAttribute("CAM_ICON"))
         except Exception as e:
             p("  [提示] 读回失败: %s" % e)

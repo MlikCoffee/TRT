@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-在 NX 里用 NXOpen API 直接创建 MILL_USER（用户定义铣）工序，并设 CAM API 退出名 = TRT_UDOP。
+在 NX 里用 NXOpen API 直接创建 MILL_USER（全功能加工）工序，并设 CAM API 退出名 = TRT_UDOP。
 
 为什么：NX 2606 的「创建工序」对话框里找不到「铣削用户定义 / Mill User-Defined」子类型，
         但 NXOpen 里这个工序类型还在（OperationCollection.CreateMillUserDefinedBuilder）。
@@ -21,7 +21,8 @@ import NXOpen.UF
 
 
 EXIT_NAME = "TRT_UDOP"        # 环境变量名（值 = DLL 路径，我们已设好）
-OP_NAME = "TRT_MILL_USER"     # 新工序的名字
+OP_NAME = "TRT_MILL_USER"     # 系统名/模板子类型标识（不能带空格；NX 显示名用 UserName）
+DISPLAY_NAME = "Full-featured Machining"   # NX 里显示的名称（全功能加工）
 
 
 
@@ -172,6 +173,13 @@ def main():
     except Exception as e:
         p("[失败] 设 EnvVarName: %s" % e)
         p(traceback.format_exc())
+
+    # ---------- 3.1 模板子类型显示名（NX 里看到的名称） ----------
+    try:
+        op.UserName = DISPLAY_NAME
+        p("[成功] UserName = %s" % op.UserName)
+    except Exception as e:
+        p("[提示] 设 UserName 失败: %s" % e)
 
     # ---------- 3.5 进给率 / 转速（FeedsBuilder —— UF 参数写不进 MILL_USER） ----------
     try:

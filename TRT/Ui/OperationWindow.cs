@@ -32,7 +32,7 @@ public sealed class OperationWindow : Form
     private TextBox _txtMinDepth = null!, _txtTopDist = null!, _txtFloorDist = null!;
     private Label _lblDepthType = null!, _lblDepth = null!, _lblMinDepth = null!, _lblTopDist = null!, _lblFloorDist = null!, _lblCutTip = null!;
 
-    // 用户定义铣（B 新工序）自己的深度/切削层字段
+    // 全功能加工（B 新工序）自己的深度/切削层字段
     private Panel _cutNxGroup = null!, _cutUserPanel = null!;
     private ComboBox _cmbZMode = null!;
     private TextBox _txtZValues = null!;
@@ -263,7 +263,7 @@ public sealed class OperationWindow : Form
         var g1 = Group("主要", 0, 0, 760, 120, out int t1);
         _txtName = new TextBox { Location = new Point(430, t1 + 4), Size = new Size(300, 28), Text = "TRT_OP" };
         _cmbType = new ComboBox { Location = new Point(430, t1 + 42), Size = new Size(300, 28), DropDownStyle = ComboBoxStyle.DropDownList };
-        _cmbType.Items.AddRange(new object[] { "平面铣", "型腔铣", "等高轮廓铣", "用户定义铣" });
+        _cmbType.Items.AddRange(new object[] { "平面铣", "型腔铣", "等高轮廓铣", "全功能加工" });
         _cmbType.SelectedIndex = 0;
         // 工序类型变了 → 几何体页跟着变（平面铣：边界+底面；型腔/等高：切削区域）
         // 平面铣用开放边界，默认必须「轮廓」；跟随部件/跟随周边会生成空刀轨。
@@ -371,9 +371,9 @@ public sealed class OperationWindow : Form
 
         page.Controls.Add(g);
 
-        // ---- 用户定义铣（B 新工序）自己的切削层 ----
+        // ---- 全功能加工（B 新工序）自己的切削层 ----
         _cutUserPanel = new Panel { Location = new Point(0, 0), Size = new Size(760, 520), BackColor = Color.White, Visible = false };
-        var gu = Group("切削层（用户定义铣 / B 新工序）", 0, 0, 760, 520, out int tu);
+        var gu = Group("切削层（全功能加工 / B 新工序）", 0, 0, 760, 520, out int tu);
         int yu = tu;
 
         _cmbZMode = new ComboBox { Location = new Point(430, yu), Size = new Size(300, 28), DropDownStyle = ComboBoxStyle.DropDownList };
@@ -448,7 +448,7 @@ public sealed class OperationWindow : Form
         return page;
     }
 
-    /// <summary>用户定义铣切削层：绝对=Z 列表；增量=起始 Z + 每层深度 + 层数。</summary>
+    /// <summary>全功能加工切削层：绝对=Z 列表；增量=起始 Z + 每层深度 + 层数。</summary>
     private void UpdateUserZFields()
     {
         if (_cmbZMode == null || _lblZTip == null || _lblZMode == null) return;
@@ -467,7 +467,7 @@ public sealed class OperationWindow : Form
         if (welding)
         {
             _lblZTip.Location = new Point(12, 130);
-            _lblZTip.Text = "B 新工序（用户定义铣）切削层 · 焊接（FSW）：\r\n" +
+            _lblZTip.Text = "B 新工序（全功能加工）切削层 · 焊接（FSW）：\r\n" +
                 "  · 焊接只有一层刀路，Z 只取一个值（相对 MCS，mm）；\r\n" +
                 "  · 可手输，或点「选模型点」从模型取该点 Z（再取会替换）；\r\n" +
                 "  · 现有试验线会在这一个 Z 上画一遍；层间下刀暂不接。";
@@ -476,7 +476,7 @@ public sealed class OperationWindow : Form
         else
         {
             _lblZTip.Location = new Point(12, abs ? 130 : 268);
-            _lblZTip.Text = "B 新工序（用户定义铣）切削层：\r\n" +
+            _lblZTip.Text = "B 新工序（全功能加工）切削层：\r\n" +
                 "  · 绝对：填 Z 列表（相对 MCS，mm）；点「选模型点」取一个点的 Z 加入，多层就再点一次；\r\n" +
                 "  · 增量：起始 Z + 每层深度 + 层数；点「选模型点」取该点 Z 作为起始 Z；\r\n" +
                 "  · 现有试验线按每层 Z 各画一遍（层间下刀暂不接）；后续再接选边曲线 / 搅拌头联动。";
@@ -547,7 +547,7 @@ public sealed class OperationWindow : Form
     /// 切削层页按工序类型切换：
     ///   平面铣        → 恒定 / 仅底面 / 用户定义 + 公共/最小/离顶/离底
     ///   型腔铣 / 等高 → 恒定 / 最优化 / 仅底面 + 每刀深度
-    ///   用户定义铣    → 不适用（UDOP 自己处理深度）
+    ///   全功能加工    → 不适用（UDOP 自己处理深度）
     /// </summary>
     private void UpdateCutLevelPage()
     {
@@ -556,7 +556,7 @@ public sealed class OperationWindow : Form
         string opType = SelectedOperationType;
         bool isPlanar = opType == "平面铣";
         bool is3D = opType == "型腔铣" || opType == "等高轮廓铣";
-        bool isUser = opType == "用户定义铣";
+        bool isUser = opType == "全功能加工";
         bool showMain = isPlanar || is3D;
 
         if (isUser)
@@ -620,7 +620,7 @@ public sealed class OperationWindow : Form
     /// 按当前「工序类型」重建几何体页。
     ///   · 平面铣        → 部件、边界（曲线/边）、底面（面）、毛坯、检查体
     ///   · 型腔铣/等高       → 部件、毛坯、检查体、切削区域（集列表）
-    ///   · 用户定义铣       → MCS、部件、毛坯、检查体（不显示切削区域）
+    ///   · 全功能加工       → MCS、部件、毛坯、检查体（不显示切削区域）
     /// </summary>
     private void RebuildGeometryPage()
     {
@@ -802,12 +802,12 @@ public sealed class OperationWindow : Form
         }
         else
         {
-            tipText = "用户定义铣：\r\n" +
+            tipText = "全功能加工：\r\n" +
                       "  MCS：只读（读取 WORKPIECE 上级的 MCS）\r\n" +
                       partLine +
                       "  毛坯：沿用 WORKPIECE 已有毛坯；都没有才自动块（四周 5mm）\r\n" +
                       "  检查体：避让几何，可不选\r\n" +
-                      "  用户定义铣不显示切削区域";
+                      "  全功能加工不显示切削区域";
         }
 
         var tip = new Label
@@ -1153,7 +1153,7 @@ public sealed class OperationWindow : Form
         {
             Text = "加工类型：\r\n" +
                    "  · 铣削 / 增材：切削层可设多层（绝对 Z 列表 / 增量）；\r\n" +
-                   "  · 焊接（FSW）：只有一层刀路，用户定义铣的切削层只取一个 Z；\r\n" +
+                   "  · 焊接（FSW）：只有一层刀路，全功能加工的切削层只取一个 Z；\r\n" +
                    "  · 平面铣 / 型腔铣 / 等高仍使用 NX 自己的切削层；\r\n" +
                    "  · 工序名称、程序组、方法组等后续版本接入。",
             AutoSize = true,
