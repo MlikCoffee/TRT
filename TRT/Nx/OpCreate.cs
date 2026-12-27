@@ -540,11 +540,11 @@ internal static class OpCreate
             }
             catch { }
 
-            blank.BlankToggleValue = true;
-
-            // ---- 手动指定毛坯几体 ----
+            // ---- 手动指定毛坯几何体 ----
             if (Convert.ToInt32(blankTag) != 0)
             {
+                blank.BlankToggleValue = true;
+
                 TaggedObject? obj = null;
                 try { obj = Sess.GetObjectManager().GetTaggedObject(blankTag); }
                 catch { }
@@ -555,8 +555,18 @@ internal static class OpCreate
 
                 log("  [提示] 手动毛坯设置失败，回退到自动块");
             }
+            else if (WorkpieceReader.HasExistingBlank(blank, out string existingKind, out int existingCount))
+            {
+                // 没手选毛坯：WORKPIECE 已有毛坯就沿用（用户已有部件+毛坯），
+                // 不要再用自动块把人家原来的毛坯覆盖掉。
+                if (!blank.BlankToggleValue) blank.BlankToggleValue = true;
+                log($"  毛坯: 沿用 WORKPIECE 已有毛坯（{existingKind}" +
+                    (existingCount > 0 ? $"，{existingCount} 个对象" : "") + "）");
+                return;
+            }
 
-            // ---- 自动块（默认）----
+            // ---- 自动块（只有手动、已有都没有时才建）----
+            blank.BlankToggleValue = true;
             blank.BlankDefinitionType = GeometryGroup.BlankDefinitionTypes.AutoBlock;
 
             blank.AutoBlockOffsetPositiveX = margin;

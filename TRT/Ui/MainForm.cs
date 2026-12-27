@@ -237,6 +237,7 @@ public sealed partial class MainForm : Form
     // ================= 工序创建窗口 =================
     private OperationWindow? _opWindow;
     private Tag _winBodyTag;
+    private bool _openingOpWindow;
 
 
     private Control BuildOpWindowPage()
@@ -274,7 +275,7 @@ public sealed partial class MainForm : Form
 
         var tip = new Label
         {
-            Text = "窗口里可以设置：工序类型、刀具、部件、切削面积（可多个集）、转速进给\r\n" +
+            Text = "窗口里可以设置：工序类型、刀具、部件、切削区域（可多个集）、转速进给\r\n" +
                    "点窗口右下角「创建刀路」就会在 NX 里建好工序并生成刀路。",
             Font = new Font("Microsoft YaHei UI", 9F),
             ForeColor = Theme.TextMuted,
@@ -289,7 +290,7 @@ public sealed partial class MainForm : Form
         return host;
     }
 
-    private void OpenOperationWindow()
+    private async void OpenOperationWindow()
     {
         Log("[入口] 点开创建工序窗口");
 
@@ -300,6 +301,40 @@ public sealed partial class MainForm : Form
             _opWindow.Activate();
             return;
         }
+        if (_openingOpWindow) return;
+        _openingOpWindow = true;
+
+        // 先读 NX WORKPIECE（只读）：MCS、已有部件、毛坯、检查体
+        WorkpieceInfo? info = null;
+        try
+        {
+            Session s = _session;
+            SetBusy(true, "NX 状态：读取 WORKPIECE ...");
+            info = await Task.Run(() =>
+            {
+                Part? work = s.Parts.Work;
+                if (work?.CAMSetup == null) return null;
+                return WorkpieceReader.Read(s, work.CAMSetup, Log);
+            });
+        }
+        catch (Exception ex) { Log("[警告] 读取 WORKPIECE 失败: " + Describe(ex)); }
+        finally
+        {
+            SetBusy(false);
+            _openingOpWindow = false;
+            if (_session != null)
+            {
+                try
+                {
+                    Part? work = _session.Parts.Work;
+                    lblStatus.Text = work == null ? "NX 状态：已连接（无部件）" : $"NX 状态：已连接 — {work.Name}";
+                    lblStatus.ForeColor = work == null ? Color.DarkOrange : Color.SeaGreen;
+                }
+                catch { lblStatus.Text = "NX 状态：已连接"; lblStatus.ForeColor = Color.SeaGreen; }
+            }
+        }
+
+        if (_session == null) return;
 
         _winBodyTag = _selectedBodyTag;
 
@@ -312,6 +347,31 @@ public sealed partial class MainForm : Form
         foreach (string t in _partTools) if (!names.Contains(t)) names.Add(t);
 
         w.SetTools(names, defs);
+
+        // ---- 回填 WORKPIECE 已有内容（只读；毛坯/检查体已有就沿用）----
+        if (info != null && info.Found)
+        {
+            w.SetMcsText(info.McsText);
+
+            if (Convert.ToInt32(_selectedBodyTag) == 0 && Convert.ToInt32(info.FirstBodyTag) != 0)
+            {
+                _winBodyTag = info.FirstBodyTag;
+                w.SetBodyText(info.BodyText);
+            }
+            else if (Convert.ToInt32(_selectedBodyTag) != 0)
+            {
+                w.SetBodyText($"已选实体 #{_selectedBodyTag}");
+            }
+
+            w.SetBlank(default(NXOpen.Tag), info.BlankText);
+            w.SetCheck(default(NXOpen.Tag), info.CheckText);
+
+            Log($"[几何] WORKPIECE：MCS={info.McsName}，部件={(info.HasPart ? info.Bodies.Count + " 个实体" : "未设置")}，毛坯={(info.HasBlank ? info.BlankKind : "未设置")}，检查体={(info.HasCheck ? info.CheckObjectCount + " 个对象" : "无")}");
+        }
+        else
+        {
+            w.SetMcsText("未找到 WORKPIECE / MCS");
+        }
 
         int withProc = defs.Count(d => d.SurfaceSpeed > 0 || d.FeedPerTooth > 0);
         Log($"工序窗口刀具：库 {defs.Count} 把（{withProc} 把带工艺参数）+ 部件 {_partTools.Count} 把");
@@ -386,7 +446,7 @@ public sealed partial class MainForm : Form
             "check" => "检查体",
             "boundary" => "边界（曲线/边）",
             "floor" => "底面（面）",
-            _ => "切削面积"
+            _ => "切削区域"
         };
 
         SetBusy(true, $"NX 状态：请选择{label} ...");
@@ -430,7 +490,7 @@ public sealed partial class MainForm : Form
             if (kind == "area")
             {
                 _opWindow?.AddCutSet(picked.Select(o => o.Tag).ToArray());
-                Log($"已添加切削面积集: {picked.Length} 个面");
+                Log($"已添加切削区域集: {picked.Length} 个面");
                 return;
             }
 
@@ -527,7 +587,7 @@ public sealed partial class MainForm : Form
                     return;
             }
           Log($"[完成] 工序 {st.OperationName} 已创建" +
-                (faces != null && faces.Count > 0 ? $"（切削面积 {faces.Count} 个集）" : ""));
+                (faces != null && faces.Count > 0 ? $"（切削区域 {faces.Count} 个集）" : ""));
         }
         catch (Exception ex)
         {

@@ -36,6 +36,7 @@ public sealed class OperationWindow : Form
 
     /// <summary>刀名 → 刀具库定义（取直径/线速度/每齿进给/刃数）</summary>
     private readonly Dictionary<string, ToolDef> _defs = new(StringComparer.OrdinalIgnoreCase);
+    private Label _lblMcs = null!;
     private Label _lblBody = null!;
     private DataGridView _gridSets = null!;
     private Label _lblBlank = null!, _lblCheck = null!;
@@ -43,6 +44,7 @@ public sealed class OperationWindow : Form
     // 平面铣专用：边界（曲线/边）+ 底面（面）
     private Label _lblBoundary = null!, _lblFloor = null!;
     private Panel? _geoPage;
+    private string _mcsText = "";
     private string _blankText = "", _checkText = "";
     private string _boundaryText = "", _floorText = "";
     private NXOpen.Tag[] _boundaryTags = Array.Empty<NXOpen.Tag>();
@@ -131,7 +133,7 @@ public sealed class OperationWindow : Form
             ForeColor = Theme.TextMuted,
             TextAlign = ContentAlignment.MiddleLeft,
             Padding = new Padding(14, 0, 0, 0),
-            Text = "提示：几何体页可以分别选择「部件」和「切削面积」"
+            Text = "提示：几何体页会读取 WORKPIECE 的部件/毛坯/检查体；3D 切削区域可选多个集"
         };
 
         Controls.Add(_host);
@@ -317,7 +319,8 @@ public sealed class OperationWindow : Form
     /// <summary>
     /// 按当前「工序类型」重建几何体页。
     ///   · 平面铣        → 部件、边界（曲线/边）、底面（面）、毛坯、检查体
-    ///   · 型腔铣/等高/… → 部件、毛坯、检查体、切削面积（集列表）
+    ///   · 型腔铣/等高       → 部件、毛坯、检查体、切削区域（集列表）
+    ///   · 用户定义铣       → MCS、部件、毛坯、检查体（不显示切削区域）
     /// </summary>
     private void RebuildGeometryPage()
     {
@@ -325,10 +328,12 @@ public sealed class OperationWindow : Form
 
         string opType = SelectedOperationType;
         bool isPlanar = opType == "平面铣";
+        bool is3D = opType == "型腔铣" || opType == "等高轮廓铣";
 
         _geoPage.SuspendLayout();
         _geoPage.Controls.Clear();
 
+        _lblMcs = null!;
         _lblBody = null!;
         _lblBlank = null!;
         _lblCheck = null!;
@@ -336,10 +341,20 @@ public sealed class OperationWindow : Form
         _lblFloor = null!;
         _gridSets = null!;
 
-        var g = Group(isPlanar ? "几何体（平面铣）" : "几何体", 0, 0, 760, 470, out int t);
+        var g = Group(isPlanar ? "几何体（平面铣）" : "几何体", 0, 0, 760, 520, out int t);
+
+        // ---- MCS 坐标（只读，从 WORKPIECE 上级 MCS 读取）----
+        int y = t;
+        _lblMcs = MakeSlot(y);
+        _lblMcs.Width = 520;
+        _lblMcs.Font = new Font("Microsoft YaHei UI", 8.25F);
+        _lblMcs.Text = string.IsNullOrEmpty(_mcsText) ? "未读取" : _mcsText;
+        if (!string.IsNullOrEmpty(_mcsText)) _lblMcs.ForeColor = Theme.Text;
+        g.Controls.Add(RowLabel("MCS坐标", 12, y));
+        g.Controls.Add(_lblMcs);
+        y += 46;
 
         // ---- 部件 ----
-        int y = t;
         _lblBody = MakeSlot(y);
         var b1 = MakePickButton(y, "选择");
         b1.Click += (_, _) => BodySelectRequested?.Invoke(this, EventArgs.Empty);
@@ -413,10 +428,10 @@ public sealed class OperationWindow : Form
         y += 56;
 
         int tipY;
-        if (!isPlanar)
+        if (is3D)
         {
-            // ---- 切削面积/切削区域（集列表）----
-            g.Controls.Add(RowLabel("切削面积", 12, y));
+            // ---- 切削区域（集列表）----
+            g.Controls.Add(RowLabel("切削区域", 12, y));
 
             _gridSets = new DataGridView
             {
@@ -454,19 +469,39 @@ public sealed class OperationWindow : Form
             tipY = y + 10;
         }
 
+        string tipText;
+        if (isPlanar)
+        {
+            tipText = "平面铣：\r\n" +
+                      "  MCS：只读（读取 WORKPIECE 上级的 MCS）\r\n" +
+                      "  部件：不选则沿用 WORKPIECE 已有部件\r\n" +
+                      "  边界：选曲线 / 边（要加工的轮廓）\r\n" +
+                      "  底面：选一个面（决定 Z 深度）\r\n" +
+                      "  毛坯：沿用 WORKPIECE 已有毛坯；都没有才自动块（四周 5mm）\r\n" +
+                      "  检查体：避让几何，可不选";
+        }
+        else if (is3D)
+        {
+            tipText = "3D 工序：\r\n" +
+                      "  MCS：只读（读取 WORKPIECE 上级的 MCS）\r\n" +
+                      "  部件：不选则沿用 WORKPIECE 已有部件\r\n" +
+                      "  毛坯：沿用 WORKPIECE 已有毛坯；都没有才自动块（四周 5mm）\r\n" +
+                      "  检查体：避让几何，可不选\r\n" +
+                      "  切削区域：每个「集」是一组面";
+        }
+        else
+        {
+            tipText = "用户定义铣：\r\n" +
+                      "  MCS：只读（读取 WORKPIECE 上级的 MCS）\r\n" +
+                      "  部件：不选则沿用 WORKPIECE 已有部件\r\n" +
+                      "  毛坯：沿用 WORKPIECE 已有毛坯；都没有才自动块（四周 5mm）\r\n" +
+                      "  检查体：避让几何，可不选\r\n" +
+                      "  用户定义铣不显示切削区域";
+        }
+
         var tip = new Label
         {
-            Text = isPlanar
-                ? "平面铣：\r\n" +
-                  "  部件：选实体\r\n" +
-                  "  边界：选曲线 / 边（要加工的轮廓）\r\n" +
-                  "  底面：选一个面（决定 Z 深度）\r\n" +
-                  "  毛坯：不选则自动块（四周 5mm）\r\n" +
-                  "  检查体：避让几何，可不选"
-                : "部件：只能选实体，赋给 WORKPIECE\r\n" +
-                  "毛坯：不选则自动块（四周 5mm）\r\n" +
-                  "检查体：避让几何，可不选\r\n" +
-                  "切削面积：每个「集」是一组面",
+            Text = tipText,
             AutoSize = true,
             Location = new Point(12, tipY),
             ForeColor = Theme.TextMuted
@@ -497,6 +532,17 @@ public sealed class OperationWindow : Form
         Size = new Size(80, 30),
         UseVisualStyleBackColor = true
     };
+
+    /// <summary>回填只读 MCS 坐标（WORKPIECE 上级 MCS）</summary>
+    public void SetMcsText(string text)
+    {
+        _mcsText = text ?? "";
+        if (_lblMcs != null)
+        {
+            _lblMcs.Text = string.IsNullOrEmpty(_mcsText) ? "未读取" : _mcsText;
+            _lblMcs.ForeColor = string.IsNullOrEmpty(_mcsText) ? Theme.TextMuted : Theme.Text;
+        }
+    }
 
     /// <summary>回填毛坯</summary>
     public void SetBlank(NXOpen.Tag tag, string text)
