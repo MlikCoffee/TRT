@@ -168,12 +168,12 @@ internal static class OpCreate
         if (NameOf(tool) == "NONE")
             log("⚠ 刀具组为 NONE，刀路可能为空");
 
-        // ---- 切削面积：建一个 MILL_AREA 几何组，工序挂在它下面 ----
+        // ---- 切削区域：建一个 MILL_AREA 几何组，工序挂在它下面 ----
         // NX 的真实结构（journal 实证：Record切割面积创建创建.cs）：
         //   WORKPIECE
-        //     └── MILL_AREA（几何组，切削面积存在这里）
+        //     └── MILL_AREA（几何组，切削区域存在这里）
         //           └── 工序
-        // 所以切削面积不是设在工序 builder 上，而是设在几何组上。
+        // 所以切削区域不是设在工序 builder 上，而是设在几何组上。
         // ---- 创建 ----
         string uniqueName = MakeUniqueName(setup, opName, log);
         bool hasBoundary = boundaryTags != null && boundaryTags.Length > 0;
@@ -217,7 +217,7 @@ internal static class OpCreate
             }
         }
 
-        // ---- 切削面积（写在工序的 CutAreaGeometry 上）----
+        // ---- 切削区域（写在工序的 CutAreaGeometry 上）----
         // 注意：不要走 MILL_AREA 几何组那条路（CreateMillAreaGeomBuilder 会报
         //      「无法加载 DLL libuginit」，实测 2026-12-03）。
         if (faceSets != null && faceSets.Count > 0)
@@ -1026,7 +1026,7 @@ internal static class OpCreate
     }
 
     /// <summary>
-    /// 把「切削面积」的多个集写到工序 builder 的 CutAreaGeometry 上。
+    /// 把「切削区域」的多个集写到工序 builder 的 CutAreaGeometry 上。
     ///
     /// 已验证可行的做法（2026-12-03）：
     ///   var b = CreateXxxMillingBuilder(op);
@@ -1049,38 +1049,38 @@ internal static class OpCreate
 
         if (builder == null)
         {
-            log("  [警告] 找不到该工序的 builder，切削面积未设置");
+            log("  [警告] 找不到该工序的 builder，切削区域未设置");
             return;
         }
 
         try
         {
-            log("    [切削面积] 步骤1: 取 CutAreaGeometry");
+            log("    [切削区域] 步骤1: 取 CutAreaGeometry");
             object? cutArea = GetProp(builder, "CutAreaGeometry", log);
             if (cutArea == null)
             {
-                log("  [警告] 未能取得 CutAreaGeometry，底面/切削面积未设置");
+                log("  [警告] 未能取得 CutAreaGeometry，底面/切削区域未设置");
                 return;
             }
 
-            log("    [切削面积] 步骤2: InitializeData");
+            log("    [切削区域] 步骤2: InitializeData");
             cutArea.GetType().GetMethod("InitializeData", new[] { typeof(bool) })
                    ?.Invoke(cutArea, new object[] { false });
 
-            log("    [切削面积] 步骤3: 取 GeometryList");
+            log("    [切削区域] 步骤3: 取 GeometryList");
             object? list = GetProp(cutArea, "GeometryList");
             if (list == null)
             {
-                log("  [警告] 切削面积没有 GeometryList");
+                log("  [警告] 切削区域没有 GeometryList");
                 return;
             }
 
-            log("    [切削面积] 步骤4: 取 ScRuleFactory");
+            log("    [切削区域] 步骤4: 取 ScRuleFactory");
             var factory = work.ScRuleFactory;
-            log("    [切削面积] 步骤5: 建 RuleOptions");
+            log("    [切削区域] 步骤5: 建 RuleOptions");
             var optProbe = factory.CreateRuleOptions();
             optProbe.Dispose();
-            log("    [切削面积] 步骤6: ScRuleFactory 可用，继续");
+            log("    [切削区域] 步骤6: ScRuleFactory 可用，继续");
 
             // ★ 首选：AppendGeometrySet —— 和「部件几何」同一条路（已验证可用），
             //   走这条就不碰 GeometrySetList / ScCollector / SelectionIntentRule，
@@ -1106,7 +1106,7 @@ internal static class OpCreate
                         catch (Exception exr) { resolveErr = "解析异常: " + exr.Message; }
                     }
 
-                    log($"    [切削面积] 集解析: {objs.Count}/{group.Length} 个对象" +
+                    log($"    [切削区域] 集解析: {objs.Count}/{group.Length} 个对象" +
                         (objs.Count > 0 ? $"，类型 {objs[0].GetType().Name}" : "") +
                         (resolveErr.Length > 0 ? $"，问题: {resolveErr}" : ""));
 
@@ -1118,29 +1118,29 @@ internal static class OpCreate
                            ?.Invoke(cutArea, new object[] { null!, objs.ToArray() });
 
                     appended += objs.Count;
-                    log($"    切削面积 集{appended}: {objs.Count} 个面");
+                    log($"    切削区域 集{appended}: {objs.Count} 个面");
                 }
 
                 object? committed1 = builder.GetType().GetMethod("Commit", Type.EmptyTypes)?.Invoke(builder, null);
                 builder.GetType().GetMethod("Destroy", Type.EmptyTypes)?.Invoke(builder, null);
                 if (committed1 is NXOpen.CAM.Operation opAfter) op = opAfter;
 
-                log($"  已设置切削面积: {appended} 个面（AppendGeometrySet 方式）");
+                log($"  已设置切削区域: {appended} 个面（AppendGeometrySet 方式）");
                 return;
             }
             catch (Exception ex)
             {
-                log("    [切削面积] AppendGeometrySet 方式失败，改用规则方式: " + ex.Message);
+                log("    [切削区域] AppendGeometrySet 不支持面，自动改用规则方式（" + ex.Message + "）");
             }
 
-            log("    [切削面积] 步骤7: 取 ObjectManager");
+            log("    [切削区域] 步骤7: 取 ObjectManager");
             var om = Sess.GetObjectManager();
-            log("    [切削面积] 步骤8: ObjectManager 就绪");
+            log("    [切削区域] 步骤8: ObjectManager 就绪");
             int setsDone = 0, facesDone = 0;
 
             for (int i = 0; i < faceSets.Count; i++)
             {
-                log($"    [切削面积] 集{i + 1}: 开始解析 {faceSets[i].Length} 个面");
+                log($"    [切削区域] 集{i + 1}: 开始解析 {faceSets[i].Length} 个面");
                 var faces = new List<NXOpen.Face>();
                 foreach (Tag t in faceSets[i])
                 {
@@ -1151,7 +1151,7 @@ internal static class OpCreate
                     catch { }
                 }
 
-                log($"    [切削面积] 集{i + 1}: 解析到 {faces.Count} 个面");
+                log($"    [切削区域] 集{i + 1}: 解析到 {faces.Count} 个面");
                 if (faces.Count == 0) continue;
 
                 object? set = null;
@@ -1167,7 +1167,7 @@ internal static class OpCreate
                     }
                     catch (Exception ex)
                     {
-                        log("    [切削面积] GetContents 失败: " + ex.Message);
+                        log("    [切削区域] GetContents 失败: " + ex.Message);
                     }
                 }
 
@@ -1182,23 +1182,23 @@ internal static class OpCreate
                             list.GetType().GetMethod("Append", new[] { set.GetType() })
                                 ?.Invoke(list, new[] { set });
 
-                        log($"    [切削面积] 新建几何集 #{i + 1}");
+                        log($"    [切削区域] 新建几何集 #{i + 1}");
                     }
                     catch (Exception ex)
                     {
-                        log("    [切削面积] 新建几何集失败: " + ex.Message);
+                        log("    [切削区域] 新建几何集失败: " + ex.Message);
                         set = null;
                     }
                 }
 
                 if (set == null) continue;
 
-                log($"    [切削面积] 集{i + 1}: 建 FaceDumbRule（{faces.Count} 面）");
+                log($"    [切削区域] 集{i + 1}: 建 FaceDumbRule（{faces.Count} 面）");
                 var opt = work.ScRuleFactory.CreateRuleOptions();
                 opt.SetSelectedFromInactive(false);
                 var rule = work.ScRuleFactory.CreateRuleFaceDumb(faces.ToArray(), opt);
                 opt.Dispose();
-                log($"    [切削面积] 集{i + 1}: ReplaceRules");
+                log($"    [切削区域] 集{i + 1}: ReplaceRules");
 
                 object? col = GetProp(set, "ScCollector");
                 col?.GetType()
@@ -1207,7 +1207,7 @@ internal static class OpCreate
 
                 setsDone++;
                 facesDone += faces.Count;
-                log($"    切削面积 集{setsDone}: {faces.Count} 个面");
+                log($"    切削区域 集{setsDone}: {faces.Count} 个面");
             }
 
             NXObject? committed = builder.GetType()
@@ -1216,21 +1216,21 @@ internal static class OpCreate
             builder.GetType().GetMethod("Destroy", Type.EmptyTypes)?.Invoke(builder, null);
             if (committed is NXOpen.CAM.Operation opAfter2) op = opAfter2;
 
-            log($"  已设置切削面积: {setsDone} 个集 / {facesDone} 个面");
+            log($"  已设置切削区域: {setsDone} 个集 / {facesDone} 个面");
         }
         catch (Exception ex)
         {
-            log("  [警告] 设置切削面积失败: " + ex.Message);
+            log("  [警告] 设置切削区域失败: " + ex.Message);
         }
     }
 
     /// <summary>
-    /// 确保 WORKPIECE 下有一个 MILL_AREA 几何组，并把选中的面按「集」设成它的切削面积。
+    /// 确保 WORKPIECE 下有一个 MILL_AREA 几何组，并把选中的面按「集」设成它的切削区域。
     ///
     /// NX 的真实结构（journal：Record切割面积创建创建.cs）：
     ///   WORKPIECE
     ///     └── MILL_AREA（几何组）
-    ///           切削面积 = 集1(面...)、集2(面...)、…
+    ///           切削区域 = 集1(面...)、集2(面...)、…
     ///           └── 工序
     ///
     /// 第 1 个集用默认的 FindItem(0)，后续集用 CreateGeometrySet + Append
@@ -1286,7 +1286,7 @@ internal static class OpCreate
             object? list = GetProp(cutArea, "GeometryList");
             if (list == null)
             {
-                log("  [警告] 切削面积没有 GeometryList");
+                log("  [警告] 切削区域没有 GeometryList");
                 return area;
             }
 
@@ -1297,7 +1297,7 @@ internal static class OpCreate
 
             for (int i = 0; i < faceSets.Count; i++)
             {
-                log($"    [切削面积] 集{i + 1}: 开始解析 {faceSets[i].Length} 个面");
+                log($"    [切削区域] 集{i + 1}: 开始解析 {faceSets[i].Length} 个面");
                 var faces = new List<NXOpen.Face>();
                 foreach (Tag t in faceSets[i])
                 {
@@ -1308,7 +1308,7 @@ internal static class OpCreate
                     catch { }
                 }
 
-                log($"    [切削面积] 集{i + 1}: 解析到 {faces.Count} 个面");
+                log($"    [切削区域] 集{i + 1}: 解析到 {faces.Count} 个面");
                 if (faces.Count == 0) continue;
 
                 object? set;
@@ -1330,12 +1330,12 @@ internal static class OpCreate
 
                 if (set == null) continue;
 
-                log($"    [切削面积] 集{i + 1}: 建 FaceDumbRule（{faces.Count} 面）");
+                log($"    [切削区域] 集{i + 1}: 建 FaceDumbRule（{faces.Count} 面）");
                 var opt = work.ScRuleFactory.CreateRuleOptions();
                 opt.SetSelectedFromInactive(false);
                 var rule = work.ScRuleFactory.CreateRuleFaceDumb(faces.ToArray(), opt);
                 opt.Dispose();
-                log($"    [切削面积] 集{i + 1}: ReplaceRules");
+                log($"    [切削区域] 集{i + 1}: ReplaceRules");
 
                 object? col = GetProp(set, "ScCollector");
                 col?.GetType()
@@ -1344,7 +1344,7 @@ internal static class OpCreate
 
                 setsDone++;
                 facesDone += faces.Count;
-                log($"    切削面积 集{setsDone}: {faces.Count} 个面");
+                log($"    切削区域 集{setsDone}: {faces.Count} 个面");
             }
 
             NXObject? committed = builder.GetType()
@@ -1354,11 +1354,11 @@ internal static class OpCreate
 
             if (committed is NCGroup ng) area = ng;
 
-            log($"  已设置切削面积: {setsDone} 个集 / {facesDone} 个面（几何组 {AreaName}）");
+            log($"  已设置切削区域: {setsDone} 个集 / {facesDone} 个面（几何组 {AreaName}）");
         }
         catch (Exception ex)
         {
-            log("  [警告] 设置切削面积失败: " + ex.Message);
+            log("  [警告] 设置切削区域失败: " + ex.Message);
         }
 
         return area;
