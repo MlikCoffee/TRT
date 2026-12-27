@@ -166,33 +166,14 @@ internal static class OpCreate
         // 所以切削面积不是设在工序 builder 上，而是设在几何组上。
         // ---- 创建 ----
         string uniqueName = MakeUniqueName(setup, opName, log);
-        NCGroup opGeom = geom;
-        bool boundaryInGroup = false, floorInGroup = false;
         bool hasBoundary = boundaryTags != null && boundaryTags.Length > 0;
         bool hasFloor = Convert.ToInt32(floorTag) != 0;
-
-        // ---- 平面铣：按 NX 原生结构先建 MILL_BND 几何组 ----
-        // 2026-12-27 的 Record边界特征.cs 实证：部件边界和底面挂在几何组上，
-        // 工序随后挂在该组下面。这里优先走原生结构；不成功再由下面的
-        // AssignPlanarFloor / AssignPlanarBoundary 兜底。
-        if (typeName == "mill_planar" && subtypeName == "PLANAR_MILL" && hasBoundary)
-        {
-            NCGroup? bndGroup = CreatePlanarBoundaryGroup(setup, part, geom,
-                boundaryTags, floorTag, log, out bool boundaryOk, out bool floorOk);
-            if (bndGroup != null)
-            {
-                opGeom = bndGroup;
-                boundaryInGroup = boundaryOk;
-                floorInGroup = floorOk;
-                log($"平面铣父几何组: {bndGroup.Name}（边界{ (boundaryOk ? "已写入" : "待兜底") } / 底面{ (floorOk ? "已写入" : "待兜底") }）");
-            }
-        }
 
         NXOpen.CAM.Operation newOp;
         try
         {
             newOp = setup.CAMOperationCollection.Create(
-                program!, method!, tool!, opGeom!,
+                program!, method!, tool!, geom!,
                 typeName, subtypeName,
                 NXOpen.CAM.OperationCollection.UseDefaultName.False,
                 uniqueName);
@@ -232,7 +213,7 @@ internal static class OpCreate
             AssignCutAreaOnOp(setup, part, ref newOp, faceSets, log);
 
         // ---- 平面铣：底面（面）→ Geometry.FloorPlane ----
-        if (hasFloor && !floorInGroup)
+        if (hasFloor)
         {
             log("[平面铣] 底面：写入 Geometry.FloorPlane ...");
             if (!AssignPlanarFloor(setup, part, ref newOp, floorTag, log))
@@ -242,9 +223,14 @@ internal static class OpCreate
             }
         }
 
-        // ---- 平面铣：边界（曲线/边）→ PartBoundary ----
-        if (hasBoundary && !boundaryInGroup)
-            AssignPlanarBoundary(setup, ref newOp, boundaryTags!, log);
+        // ---- 平面铣：边界（曲线/边）→ 工序自己的 PartBoundary ----
+        // 实际用法：工序直接挂 WORKPIECE，在「指定部件边界」里选边；
+        // 不需要在导航器里另建 MILL_BND 几何组（那是录制时的另一条流程）。
+        if (hasBoundary && !AssignPlanarBoundary(setup, ref newOp, boundaryTags!, log))
+        {
+            log("[失败] 平面铣部件边界未设置——已停止，不生成空刀路");
+            return false;
+        }
 
         // ---- 平面铣：开放边界 + 跟随部件 = 空刀轨（录制件 980001），强制轮廓 ----
         // 本工具建的是 Open 边界；NX 原生录制件里默认「跟随部件」生成失败，
@@ -738,169 +724,6 @@ internal static class OpCreate
     }
 
     /// <summary>
-    /// 平面铣：按 NX 原生结构建部件边界几何组（MILL_BND）。
-    ///
-    /// 依据 2026-12-27 的 Record边界特征.cs：
-    ///   WORKPIECE
-    ///     └── MILL_BND（FeatureGeometry）
-    ///           ├── 部件边界（BoundarySet：Open / UserDefined / AppendCurves）
-    ///           └── 底面（GeometryCiBuilder.FloorPlane）
-    /// 工序随后挂在该几何组下（Create 的 parentGeometryGroup 传该组）。
-    ///
-    /// 返回建好的几何组；boundaryOk / floorOk 表示两项是否在组里写入成功。
-    /// 任何一步失败都只记日志，让上层决定用工序自身写入兜底。
-    /// </summary>
-    private static NCGroup? CreatePlanarBoundaryGroup(CAMSetup setup, Part work, NCGroup workpiece,
-        Tag[]? boundaryTags, Tag floorTag, Action<string> log,
-        out bool boundaryOk, out bool floorOk)
-    {
-        boundaryOk = false;
-        floorOk = false;
-        NCGroup? group = null;
-        MillBoundaryGeomBuilder? builder = null;
-
-        try
-        {
-            group = setup.CAMGroupCollection.CreateGeometryWithUserName(
-                workpiece, "mill_planar", "MILL_BND",
-                NXOpen.CAM.NCGroupCollection.UseDefaultName.True,
-                "MILL_BND", "Mill Bnd");
-            if (group is not FeatureGeometry fg)
-            {
-                log($"  [警告] 新建的几何组类型是 {group.GetType().Name}，不是 FeatureGeometry，无法写边界");
-                return group;
-            }
-            log($"  [平面铣] 已建部件边界几何组: {group.Name}（父组 {workpiece.Name}）");
-
-            // ---- 1) 部件边界 ----
-            if (boundaryTags != null && boundaryTags.Length > 0)
-            {
-                var curves = new List<NXObject>();
-                foreach (Tag t in boundaryTags)
-                {
-                    TaggedObject? o = null;
-                    try { o = Sess.GetObjectManager().GetTaggedObject(t); } catch { }
-                    if (o is NXObject nx) curves.Add(nx);
-                }
-
-                if (curves.Count == 0)
-                {
-                    log("  [警告] 边界：Tag 没解析出曲线/边");
-                }
-                else
-                {
-                    // 取第一条边的起点作为 AppendCurves 的 pickPoint（录制件里也是单点 + 视图矩阵）
-                    var pick = new Point3d(0, 0, 0);
-                    if (curves[0] is Edge e0)
-                    {
-                        e0.GetVertices(out Point3d v1, out _);
-                        pick = v1;
-                    }
-                    else
-                    {
-                        log($"  [警告] 第一条边界是 {curves[0].GetType().Name}，不是 Edge；pickPoint 用 (0,0,0)");
-                    }
-
-                    builder = setup.CAMGroupCollection.CreateMillBoundaryGeomBuilder(fg);
-                    Boundary pb = builder.PartBoundary;
-                    BoundarySetList list = pb.BoundaryList;
-                    BoundarySet? bs = list.Length > 0 ? list.FindItem(0) : null;
-                    if (bs == null)
-                    {
-                        bs = pb.CreateBoundarySet();
-                        list.Append(bs);
-                    }
-
-                    // 边界平面：过第一条边起点、法向 +Z（平面铣默认刀轴）。
-                    // 录制件里这个平面是用户选的顶面；这里用等价平面，不依赖额外选面。
-                    Plane bPlane = work.Planes.CreatePlane(
-                        pick, new Vector3d(0, 0, 1), SmartObject.UpdateOption.AfterModeling);
-                    bs.Plane = bPlane;
-                    bs.BoundaryType = BoundarySet.BoundaryTypes.Open;
-                    bs.PlaneType = BoundarySet.PlaneTypes.UserDefined;
-                    bs.ToolSide = BoundarySet.ToolSideTypes.InsideOrLeft;
-                    bs.ToolPosition = BoundarySet.ToolPositionTypes.Contact;
-
-                    // AppendCurves 第三参是视图矩阵（NXOpen 文档：the view matrix）
-                    Matrix3x3 viewMatrix = work.ModelingViews.WorkView.Matrix;
-                    bs.AppendCurves(curves.ToArray(), pick, viewMatrix);
-
-                    int members = bs.BoundaryMemberList.Length;
-                    if (members == 0)
-                    {
-                        log("  [警告] 部件边界 AppendCurves 后 BoundaryMemberList 仍为 0");
-                    }
-                    else
-                    {
-                        NXObject committed = builder.Commit();
-                        if (committed is FeatureGeometry fgAfterBnd)
-                        {
-                            fg = fgAfterBnd;
-                            group = fgAfterBnd;
-                        }
-                        builder.Destroy();
-                        builder = null;
-                        boundaryOk = true;
-                        log($"  [平面铣] 部件边界已写入几何组: {curves.Count} 条 / {members} 段（开放 / 内侧 / 接触 / 用户定义平面 z={pick.Z}）");
-                    }
-                }
-            }
-
-            // ---- 2) 底面（写在同一个几何组的 GeometryCiBuilder 上）----
-            if (Convert.ToInt32(floorTag) != 0)
-            {
-                if (!TryCreatePlaneFromFace(work, floorTag, log, out Plane? floor) || floor == null)
-                {
-                    log("  [警告] 部件边界几何组：底面平面未建出，底面交由工序自身写入兜底");
-                }
-                else
-                {
-                    builder = setup.CAMGroupCollection.CreateMillBoundaryGeomBuilder(fg);
-                    builder.GeometryCiBuilder.FloorPlane = floor;
-                    NXObject committed = builder.Commit();
-                    if (committed is FeatureGeometry fgAfterFloor)
-                    {
-                        fg = fgAfterFloor;
-                        group = fgAfterFloor;
-                    }
-                    builder.Destroy();
-                    builder = null;
-
-                    // 读回确认
-                    builder = setup.CAMGroupCollection.CreateMillBoundaryGeomBuilder(fg);
-                    bool readback = builder.GeometryCiBuilder.FloorPlane != null;
-                    builder.Destroy();
-                    builder = null;
-
-                    if (readback)
-                    {
-                        floorOk = true;
-                        log("  [平面铣] 底面已写入几何组并读回确认");
-                    }
-                    else
-                    {
-                        log("  [警告] 几何组 FloorPlane 写入后读回仍为 null，底面交由工序自身写入兜底");
-                    }
-                }
-            }
-        }
-        catch (Exception ex)
-        {
-            Exception actual = ex.InnerException ?? ex;
-            log($"  [警告] 建平面铣部件边界几何组失败: {actual.GetType().Name}: {actual.Message}");
-        }
-        finally
-        {
-            if (builder != null)
-            {
-                try { builder.Destroy(); } catch { }
-            }
-        }
-
-        return group;
-    }
-
-    /// <summary>
     /// 用底面 Face 建一个 Plane：AskFaceData 取平面点/法向。
     /// 平面铣的 GeometryCiBuilder.FloorPlane 和部件边界组都用这个入口。
     /// </summary>
@@ -998,25 +821,22 @@ internal static class OpCreate
     }
 
     /// <summary>
-    /// 平面铣：把用户选的边/曲线写进「部件边界」(PartBoundary)。
+    /// 平面铣：把用户选的边/曲线写进工序自己的「部件边界」(PartBoundary)。
     ///
-    /// API（NX 2606，反射确认）：
+    /// 实际用法是「平面铣 → 指定部件边界 → 选边」：
+    /// 工序直接挂 WORKPIECE，边界存在工序的 PartBoundary 里；
+    /// 不需要在导航器另建 MILL_BND 几何组（录制件里那条是手工建组的另一条流程）。
+    ///
+    /// 对应 NXOpen：
     ///   PlanarMillingBuilder.PartBoundary → BoundaryPlanarMill
-    ///   BoundaryPlanarMill.CreateBoundarySetPlanarMill() → BoundarySetPlanarMill
-    ///   BoundarySet.AppendCurves(NXObject[] curves, Point3d pickPoint, Matrix3x3 matrix)
-    ///   BoundaryPlanarMill.BoundaryList.Append(set)   ← 加进边界列表
+    ///   PartBoundary.BoundaryList.FindItem(0)（没有才建）
+    ///   BoundarySet：Open / 左 / 相切 / 平面=Automatic
+    ///   AppendCurves(curves, 第一条边的起点, WorkView.Matrix)
     /// </summary>
-    private static void AssignPlanarBoundary(CAMSetup setup, ref NXOpen.CAM.Operation op,
+    private static bool AssignPlanarBoundary(CAMSetup setup, ref NXOpen.CAM.Operation op,
         Tag[] boundaryTags, Action<string> log)
     {
-        object? builder = null;
-        try { builder = setup.CAMOperationCollection.CreatePlanarMillingBuilder(op); } catch { }
-        if (builder == null)
-        {
-            log("  [警告] 取不到 PlanarMillingBuilder，边界未写入");
-            return;
-        }
-
+        PlanarMillingBuilder? builder = null;
         try
         {
             var curves = new List<NXObject>();
@@ -1029,47 +849,85 @@ internal static class OpCreate
             if (curves.Count == 0)
             {
                 log("  [警告] 边界：Tag 没解析出曲线/边");
-                return;
+                return false;
             }
 
-            var pb = GetProp(builder, "PartBoundary") as BoundaryPlanarMill;
+            builder = setup.CAMOperationCollection.CreatePlanarMillingBuilder(op);
+            BoundaryPlanarMill pb = builder.PartBoundary;
             if (pb == null)
             {
                 log("  [警告] 平面铣没有 PartBoundary");
-                return;
+                return false;
             }
 
-            int before = pb.BoundaryList.Length;
-            BoundarySetPlanarMill bs = pb.CreateBoundarySetPlanarMill();
+            BoundarySetList list = pb.BoundaryList;
+            BoundarySet? bs = list.Length > 0 ? list.FindItem(0) : null;
+            if (bs == null)
+            {
+                bs = pb.CreateBoundarySetPlanarMill();
+                list.Append(bs);
+            }
+
             bs.BoundaryType = BoundarySet.BoundaryTypes.Open;
             bs.ToolSide = BoundarySet.ToolSideTypes.InsideOrLeft;
             bs.ToolPosition = BoundarySet.ToolPositionTypes.Contact;
             bs.PlaneType = BoundarySet.PlaneTypes.Automatic;
 
-            // 拾取点：第一条边的中点
+            // 第一条边的起点 + 当前视图矩阵（录制件 / NXOpen 文档：pickPoint + view matrix）
             var pick = new Point3d(0, 0, 0);
             if (curves[0] is Edge e)
             {
-                e.GetVertices(out Point3d v1, out Point3d v2);
-                pick = new Point3d((v1.X + v2.X) / 2, (v1.Y + v2.Y) / 2, (v1.Z + v2.Z) / 2);
+                e.GetVertices(out Point3d v1, out _);
+                pick = v1;
             }
-            var m = new Matrix3x3 { Xx = 1.0, Yy = 1.0, Zz = 1.0 };
+            Matrix3x3 viewMatrix = Sess.Parts.Work.ModelingViews.WorkView.Matrix;
+            bs.AppendCurves(curves.ToArray(), pick, viewMatrix);
 
-            bs.AppendCurves(curves.ToArray(), pick, m);
+            int members = bs.BoundaryMemberList.Length;
+            if (members == 0)
+            {
+                log("  [警告] 部件边界 AppendCurves 后 BoundaryMemberList 仍为 0");
+                return false;
+            }
 
-            if (pb.BoundaryList.Length == before)
-                pb.BoundaryList.Append(bs);
-
-            object? committed = builder.GetType().GetMethod("Commit", Type.EmptyTypes)?.Invoke(builder, null);
-            builder.GetType().GetMethod("Destroy", Type.EmptyTypes)?.Invoke(builder, null);
+            NXObject committed = builder.Commit();
             if (committed is NXOpen.CAM.Operation opAfter) op = opAfter;
+            builder.Destroy();
+            builder = null;
 
-            log($"  [平面铣] 边界已写入：{curves.Count} 条曲线/边（开放 / 内侧 / 接触）");
+            // 读回确认：NX 真把边界挂到了工序的 PartBoundary 上
+            builder = setup.CAMOperationCollection.CreatePlanarMillingBuilder(op);
+            int count = builder.PartBoundary.BoundaryList.Length;
+            bool hasMember = false;
+            if (count > 0)
+            {
+                BoundarySet? rb = builder.PartBoundary.BoundaryList.FindItem(0);
+                hasMember = rb != null && rb.BoundaryMemberList.Length > 0;
+            }
+            builder.Destroy();
+            builder = null;
+
+            if (!hasMember)
+            {
+                log($"  [警告] 工序 PartBoundary 读回异常：BoundaryList={count}");
+                return false;
+            }
+
+            log($"  [平面铣] 部件边界已写入工序: {curves.Count} 条曲线 / {members} 段（开放 / 内侧 / 接触 / 自动平面），读回确认");
+            return true;
         }
         catch (Exception ex)
         {
-            log("  [警告] 写平面铣边界失败: " + ex.Message);
-            try { builder.GetType().GetMethod("Destroy", Type.EmptyTypes)?.Invoke(builder, null); } catch { }
+            Exception actual = ex.InnerException ?? ex;
+            log($"  [警告] 写平面铣边界失败: {actual.GetType().Name}: {actual.Message}");
+            return false;
+        }
+        finally
+        {
+            if (builder != null)
+            {
+                try { builder.Destroy(); } catch { }
+            }
         }
     }
 
