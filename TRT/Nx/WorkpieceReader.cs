@@ -23,6 +23,31 @@ internal sealed class WorkpieceInfo
     public string McsName = "";
     public string McsText = "MCS：未读取";
 
+    // MCS 数值（把 NX 捕捉点返回的绝对坐标换算为 MCS 坐标）
+    public bool HasMcs;
+    public double[] McsOrigin = new double[] { 0, 0, 0 };
+    public double[] McsXAxis = new double[] { 1, 0, 0 };
+    public double[] McsYAxis = new double[] { 0, 1, 0 };
+    public double[] McsZAxis = new double[] { 0, 0, 1 };
+
+    /// <summary>
+    /// 绝对坐标 → MCS 坐标。
+    /// NX 的 NXMatrix.Element 用 Xx/Xy/Xz 表示 X 轴、Yx/Yy/Yz 表示 Y 轴、Zx/Zy/Zz 表示 Z 轴，
+    /// 原点是 Origin；所以局部坐标 = 各轴与 (p - Origin) 的点积。
+    /// </summary>
+    public double[] ToMcs(double x, double y, double z)
+    {
+        double dx = x - McsOrigin[0];
+        double dy = y - McsOrigin[1];
+        double dz = z - McsOrigin[2];
+        return new[]
+        {
+            dx * McsXAxis[0] + dy * McsXAxis[1] + dz * McsXAxis[2],
+            dx * McsYAxis[0] + dy * McsYAxis[1] + dz * McsYAxis[2],
+            dx * McsZAxis[0] + dy * McsZAxis[1] + dz * McsZAxis[2]
+        };
+    }
+
     public readonly List<Body> Bodies = new();
     public Tag FirstBodyTag;
     public bool HasPart;
@@ -182,6 +207,11 @@ internal static class WorkpieceReader
             {
                 Point3d o = mcs.Origin;
                 Matrix3x3 m = mcs.Orientation.Element;
+                info.HasMcs = true;
+                info.McsOrigin = new[] { o.X, o.Y, o.Z };
+                info.McsXAxis = new[] { m.Xx, m.Xy, m.Xz };
+                info.McsYAxis = new[] { m.Yx, m.Yy, m.Yz };
+                info.McsZAxis = new[] { m.Zx, m.Zy, m.Zz };
                 info.McsText =
                     $"{name}  原点({F(o.X)},{F(o.Y)},{F(o.Z)})  " +
                     $"X({F(m.Xx)},{F(m.Xy)},{F(m.Xz)}) Y({F(m.Yx)},{F(m.Yy)},{F(m.Yz)}) Z({F(m.Zx)},{F(m.Zy)},{F(m.Zz)})";

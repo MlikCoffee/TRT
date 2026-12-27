@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Globalization;
+using System.Linq;
 using System.Windows.Forms;
 
 namespace TRT;
@@ -33,8 +35,9 @@ public sealed class OperationWindow : Form
     private Panel _cutNxGroup = null!, _cutUserPanel = null!;
     private ComboBox _cmbZMode = null!;
     private TextBox _txtZValues = null!;
+    private Button _btnPickZ = null!;
     private NumericUpDown _numZ0 = null!, _numZStep = null!, _numZCount = null!;
-    private Label _lblZValues = null!, _lblZ0 = null!, _lblZStep = null!, _lblZCount = null!, _lblZTip = null!;
+    private Label _lblZValues = null!, _lblZ0 = null!, _lblZStep = null!, _lblZCount = null!, _lblZTip = null!, _lblZPick = null!;
 
     // 进给率和速度页：全部用纯文本框（不用 NumericUpDown，避免右边的上下箭头/灰块）
     private TextBox _txtVc = null!, _txtFz = null!, _txtZ = null!;
@@ -85,6 +88,9 @@ public sealed class OperationWindow : Form
 
     /// <summary>请求在 NX 里选择底面（面）</summary>
     public event EventHandler? FloorSelectRequested;
+
+    /// <summary>请求在 NX「点」对话框里选模型点（取 MCS 下的 Z）</summary>
+    public event EventHandler? PointsPickRequested;
 
     /// <summary>点了「应用」（不关窗口，只创建）</summary>
     public event EventHandler? ApplyRequested;
@@ -376,13 +382,22 @@ public sealed class OperationWindow : Form
         gu.Controls.Add(_cmbZMode);
         yu += 46;
 
-        _txtZValues = new TextBox { Location = new Point(430, yu), Size = new Size(300, 28), Text = "0" };
+        _txtZValues = new TextBox { Location = new Point(430, yu), Size = new Size(190, 28), Text = "0" };
         _lblZValues = RowLabel("Z 列表 mm（逗号分隔）", 12, yu);
         gu.Controls.Add(_lblZValues);
         gu.Controls.Add(_txtZValues);
+        _btnPickZ = new Button
+        {
+            Text = "选模型点",
+            Location = new Point(630, yu),
+            Size = new Size(100, 28),
+            UseVisualStyleBackColor = true
+        };
+        _btnPickZ.Click += (_, _) => PointsPickRequested?.Invoke(this, EventArgs.Empty);
+        gu.Controls.Add(_btnPickZ);
         yu += 46;
 
-        _numZ0 = new NumericUpDown { Location = new Point(430, yu), Size = new Size(300, 28), DecimalPlaces = 3, Maximum = 10000, Minimum = -10000, Value = 0, TextAlign = HorizontalAlignment.Right };
+        _numZ0 = new NumericUpDown { Location = new Point(430, yu), Size = new Size(190, 28), DecimalPlaces = 3, Maximum = 10000, Minimum = -10000, Value = 0, TextAlign = HorizontalAlignment.Right };
         _lblZ0 = RowLabel("起始 Z mm", 12, yu);
         gu.Controls.Add(_lblZ0);
         gu.Controls.Add(_numZ0);
@@ -409,6 +424,15 @@ public sealed class OperationWindow : Form
             ForeColor = Theme.TextMuted
         };
         gu.Controls.Add(_lblZTip);
+        _lblZPick = new Label
+        {
+            Text = "尚未从模型选点。",
+            AutoSize = true,
+            MaximumSize = new Size(720, 0),
+            Location = new Point(12, 330),
+            ForeColor = Theme.TextMuted
+        };
+        gu.Controls.Add(_lblZPick);
         _cmbZMode.SelectedIndexChanged += (_, _) => UpdateUserZFields();
 
         _cutUserPanel.Controls.Add(gu);
@@ -431,10 +455,67 @@ public sealed class OperationWindow : Form
 
         _lblZTip.Location = new Point(12, abs ? 130 : 268);
         _lblZTip.Text = "B 新工序（用户定义铣）切削层：\r\n" +
-            "  · 绝对：填 Z 列表（相对 MCS，mm），如 0, 1.5, 3；\r\n" +
-            "  · 增量：从「起始 Z」开始，每层下「每层深度」，共「层数」层；\r\n" +
-            "  · 现有试验线会按每一层 Z 各画一遍（每层切削线，层间下刀暂不接）。\r\n" +
-            "  · 后续再接：选模型点取 Z / 选边曲线 / 搅拌头针长肩径联动。";
+            "  · 绝对：填 Z 列表（相对 MCS，mm），或点「选模型点」把所选点的 Z 加入列表；\r\n" +
+            "  · 增量：起始 Z + 每层深度 + 层数；点「选模型点」取所选最高点的 Z 作为起始 Z；\r\n" +
+            "  · 现有试验线按每层 Z 各画一遍（层间下刀暂不接）；后续再接选边曲线 / 搅拌头联动。";
+        if (_lblZPick != null)
+        {
+            _lblZPick.Location = new Point(12, abs ? 330 : 430);
+            _lblZPick.Text = "尚未从模型选点。";
+        }
+    }
+
+    /// <summary>绝对模式 = 编辑 Z 列表；增量模式 = 编辑起始 Z</summary>
+    public bool IsAbsoluteZMode => _cmbZMode != null && _cmbZMode.SelectedIndex <= 0;
+
+    /// <summary>
+    /// 接收 MainForm 从 NX 模型点换算来的 MCS Z：
+    ///   · 绝对模式：并入 Z 列表（去重，从高到低排序）；
+    ///   · 增量模式：取最高点 Z 作为起始 Z。
+    /// </summary>
+    public void ApplyPickedZ(double[] mcsZs)
+    {
+        if (mcsZs == null || mcsZs.Length == 0) return;
+
+        if (IsAbsoluteZMode)
+        {
+            List<double> vals = ParseZList(_txtZValues.Text);
+            vals.AddRange(mcsZs);
+            List<double> merged = vals
+                .Where(z => !double.IsNaN(z) && !double.IsInfinity(z))
+                .Select(z => Math.Round(z, 3))
+                .Distinct()
+                .OrderByDescending(z => z)
+                .ToList();
+            _txtZValues.Text = string.Join(", ", merged.Select(z => z.ToString("0.###", CultureInfo.InvariantCulture)));
+            _lblZPick.Text = $"已从模型选 {mcsZs.Length} 个点：Z = " +
+                string.Join(", ", mcsZs.Select(z => z.ToString("0.###", CultureInfo.InvariantCulture))) +
+                "（已并入 Z 列表，从高到低排序）";
+        }
+        else
+        {
+            double z = Math.Round(mcsZs.Max(), 3);
+            decimal d = (decimal)z;
+            if (d < _numZ0.Minimum) d = _numZ0.Minimum;
+            if (d > _numZ0.Maximum) d = _numZ0.Maximum;
+            _numZ0.Value = d;
+            _lblZPick.Text = $"已从模型选 {mcsZs.Length} 个点，取最高点 Z = {z.ToString("0.###", CultureInfo.InvariantCulture)} → 起始 Z";
+        }
+    }
+
+    private static List<double> ParseZList(string? text)
+    {
+        var list = new List<double>();
+        if (string.IsNullOrWhiteSpace(text)) return list;
+
+        string[] parts = text!.Split(new[] { ',', '，', ';', '；', ' ', '\t', '\r', '\n' },
+            StringSplitOptions.RemoveEmptyEntries);
+        foreach (string part in parts)
+        {
+            if (double.TryParse(part.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out double v))
+                list.Add(v);
+        }
+        return list;
     }
 
     /// <summary>

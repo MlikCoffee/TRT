@@ -382,6 +382,7 @@ public sealed partial class MainForm : Form
         w.FacesSelectRequested += async (_, _) => await PickForOpWindow("area");
         w.BoundarySelectRequested += async (_, _) => await PickForOpWindow("boundary");
         w.FloorSelectRequested += async (_, _) => await PickForOpWindow("floor");
+        w.PointsPickRequested += async (_, _) => await PickCutLayerPoints();
         w.ApplyRequested += async (_, _) => await CreateFromOpWindow(w.LastSettings, w.LastCutSets,
             w.LastBlankTag, w.LastCheckTag, w.LastBoundaryTags, w.LastFloorTag);
 
@@ -540,6 +541,141 @@ public sealed partial class MainForm : Form
             lblStatus.Text = "NX 状态：已连接";
             lblStatus.ForeColor = Color.SeaGreen;
         }
+    }
+
+    /// <summary>
+    /// 用户定义铣切削层：用 NX「点」对话框（捕捉点）从模型取点，按 WORKPIECE 的 MCS 换算 Z。
+    ///   · 绝对模式：连续选点，点「取消」结束；每个点的 Z 并入 Z 列表；
+    ///   · 增量模式：只选一个点，取该点 Z 作为起始 Z。
+    ///
+    /// 说明：NX 的 Open C 交互对话框（DA2）必须先 UF_UI_lock_ug_access，
+    /// 否则会报「对话框区域 2 当前不可用」；选点前 NX 界面不能处于其他对话框状态。
+    /// </summary>
+    private async Task PickCutLayerPoints()
+    {
+        if (_session == null) { Log("请先连接 NX。"); return; }
+        if (_busy) return;
+
+        bool multi = _opWindow?.IsAbsoluteZMode ?? true;
+        SetBusy(true, "NX 状态：请在 NX「点」对话框里选模型点 ...");
+        Log(multi
+            ? "请在 NX「点」对话框里选模型点（下拉可选：自动判断点 / 端点 / 控制点 / 交点 / 圆心 / 象限点 / 曲线或边上的点 / 面上的点等）。选完一个会自动继续，点「取消」结束。"
+            : "请在 NX「点」对话框里选一个模型点（取它的 Z 作为增量起始 Z）。");
+
+        try
+        {
+            PickPointsResult res = await Task.Run(() => PickPointsViaNx(multi));
+
+            if (!string.IsNullOrEmpty(res.Error))
+            {
+                Log("[失败] 选模型点: " + res.Error);
+                return;
+            }
+            if (res.Absolute.Count == 0)
+            {
+                Log("没有选点（已取消）。");
+                return;
+            }
+
+            for (int i = 0; i < res.Absolute.Count; i++)
+            {
+                double[] a = res.Absolute[i];
+                double[] m = res.Mcs[i];
+                Log($"  模型点 {i + 1}: 绝对({F3(a[0])}, {F3(a[1])}, {F3(a[2])}) → MCS({F3(m[0])}, {F3(m[1])}, {F3(m[2])})，取 Z={F3(m[2])}");
+            }
+
+            double[] zs = res.Mcs.Select(m => m[2]).ToArray();
+            _opWindow?.ApplyPickedZ(zs);
+            Log($"已取 {zs.Length} 个模型点的 Z，填入切削层（{(multi ? "绝对 Z 列表" : "增量起始 Z")}）。");
+        }
+        catch (Exception ex)
+        {
+            Log("[失败] 选模型点: " + Describe(ex));
+        }
+        finally
+        {
+            SetBusy(false);
+            lblStatus.Text = "NX 状态：已连接";
+            lblStatus.ForeColor = Color.SeaGreen;
+        }
+    }
+
+    private sealed class PickPointsResult
+    {
+        public readonly List<double[]> Absolute = new();
+        public readonly List<double[]> Mcs = new();
+        public string Error = "";
+    }
+
+    private static string F3(double v) => v.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+
+    /// <summary>在后台线程里调 NX：加锁 → 循环「点」对话框 → 解锁 → 读 MCS 并换算。</summary>
+    private static PickPointsResult PickPointsViaNx(bool multi)
+    {
+        var res = new PickPointsResult();
+        NXOpen.Session? session = NxRemoting.Session;
+        NXOpen.UF.UFSession? uf = NxRemoting.Uf;
+        if (session == null || uf == null)
+        {
+            res.Error = "NX 未连接";
+            return res;
+        }
+
+        const int fromCustom = 1;   // UF_UI_FROM_CUSTOM
+        const int lockSet = 5;      // UF_UI_LOCK_SET
+        const int posReturned = 5;  // uc1616 返回 5 = 取得点
+
+        int lockRc = uf.Ui.LockUgAccess(fromCustom);
+        if (lockRc != lockSet)
+        {
+            res.Error = "NX 界面当前不能启动点对话框（LockUgAccess=" + lockRc + "）；请先关闭 NX 里其他活动对话框。";
+            return res;
+        }
+
+        try
+        {
+            while (res.Absolute.Count < 200)
+            {
+                int[] mode = new int[] { 0, 0 };   // 0 = 显示捕捉点下拉，默认「自动判断点」
+                double[] pt = new double[3];
+                string cue = res.Absolute.Count == 0
+                    ? "选择模型点"
+                    : (multi ? "继续选模型点（取消结束）" : "选择模型点");
+                int rc = uf.Ui.PointSubfunction(cue, mode, 0, pt);
+                if (rc != posReturned)
+                {
+                    if (rc != 1 && rc != 2)   // 1=返回 2=取消；其它算异常
+                        res.Error = "点对话框返回异常代码 " + rc;
+                    break;
+                }
+                res.Absolute.Add(new double[] { pt[0], pt[1], pt[2] });
+                if (!multi) break;
+            }
+        }
+        finally
+        {
+            try { uf.Ui.UnlockUgAccess(fromCustom); } catch { }
+        }
+
+        if (res.Error.Length > 0) return res;
+
+        Part? work = session.Parts.Work;
+        if (work == null)
+        {
+            res.Error = "NX 里没有工作部件";
+            return res;
+        }
+
+        WorkpieceInfo info = WorkpieceReader.Read(session, work.CAMSetup, null);
+        if (!info.HasMcs)
+        {
+            res.Error = "读不到 WORKPIECE 的 MCS，无法把点换算到 MCS Z：" + info.McsText;
+            return res;
+        }
+
+        foreach (double[] a in res.Absolute)
+            res.Mcs.Add(info.ToMcs(a[0], a[1], a[2]));
+        return res;
     }
 
     /// <summary>用工序窗口的参数真正创建工序</summary>
