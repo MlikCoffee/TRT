@@ -31,7 +31,8 @@ internal static class OpCreate
                               Tag blankTag = default,
                               Tag checkTag = default,
                               Tag[]? boundaryTags = null,
-                              Tag floorTag = default)
+                              Tag floorTag = default,
+                              Tag[]? trajectoryTags = null)
     {
         _sess = session;    // 后面所有方法统一用这个，别用静态 GetSession()
         LastFailure = "";
@@ -178,17 +179,41 @@ internal static class OpCreate
         string uniqueName = MakeUniqueName(setup, opName, log);
         bool hasBoundary = boundaryTags != null && boundaryTags.Length > 0;
         bool hasFloor = Convert.ToInt32(floorTag) != 0;
+        bool hasTrajectory = trajectoryTags != null && trajectoryTags.Length > 0;
+
+        // ---- 全功能加工选边：把选中的边写进 MILL_BND 几何组，工序挂在该组下 ----
+        // 边作为 NX 几何存在几何组的 PartBoundary 里；UDOP 生成时从工序的
+        // ParentGeometry（MILL_BND）读边界成员，离散成点列，再按切削层 Z 铺轨迹。
+        NCGroup opGeom = geom!;
+        if (hasTrajectory)
+        {
+            log($"[轨迹] 选边 → MILL_BND 几何组（{trajectoryTags!.Length} 条边） ...");
+            NCGroup? trajGroup = CreateTrajectoryBoundaryGroup(setup, part, geom!, trajectoryTags!, log);
+            if (trajGroup == null)
+            {
+                LastFailure = "选边轨迹写入 MILL_BND 几何组失败（详见日志）";
+                log("[失败] " + LastFailure + "——已停止，不会退回试验线");
+                return false;
+            }
+            opGeom = trajGroup;
+        }
 
         NXOpen.CAM.Operation newOp;
         try
         {
             newOp = setup.CAMOperationCollection.Create(
-                program!, method!, tool!, geom!,
+                program!, method!, tool!, opGeom,
                 typeName, subtypeName,
                 NXOpen.CAM.OperationCollection.UseDefaultName.False,
                 uniqueName);
 
             log($"[成功] 已创建工序: {newOp.Name}  ({newOp.GetType().Name})");
+            if (hasTrajectory)
+            {
+                string pgName = "";
+                try { pgName = newOp.ParentGeometry?.Name ?? ""; } catch { }
+                log($"[轨迹] 工序父几何组: {pgName}（MILL_BND）");
+            }
         }
         catch (Exception ex)
         {
@@ -314,6 +339,129 @@ internal static class OpCreate
     }
 
     /// <summary>
+    /// 选边 → MILL_BND 几何组。
+    /// 在 WORKPIECE 下建 MILL_BND（FeatureGeometry），把选中的边/曲线写进
+    /// PartBoundary（Open / UserDefined / InsideOrLeft / Contact），然后读回确认。
+    /// 返回建好的几何组；失败返回 null（调用方停止，不退回试验线）。
+    /// </summary>
+    private static NCGroup? CreateTrajectoryBoundaryGroup(CAMSetup setup, Part work, NCGroup workpiece,
+        Tag[] edgeTags, Action<string> log)
+    {
+        NCGroup? group = null;
+        MillBoundaryGeomBuilder? builder = null;
+
+        try
+        {
+            group = setup.CAMGroupCollection.CreateGeometryWithUserName(
+                workpiece, "mill_planar", "MILL_BND",
+                NXOpen.CAM.NCGroupCollection.UseDefaultName.True,
+                "MILL_BND", "Mill Bnd");
+            if (group is not FeatureGeometry fg)
+            {
+                log($"  [警告] 新建的几何组类型是 {group.GetType().Name}，不是 FeatureGeometry，无法写轨迹边");
+                return null;
+            }
+            log($"  [轨迹] 已建 MILL_BND 几何组: {group.Name}（父组 {workpiece.Name}）");
+
+            var curves = new List<NXObject>();
+            foreach (Tag t in edgeTags)
+            {
+                TaggedObject? o = null;
+                try { o = Sess.GetObjectManager().GetTaggedObject(t); } catch { }
+                if (o is NXObject nx)
+                {
+                    curves.Add(nx);
+                    string len = "";
+                    if (nx is Edge ee) { try { len = $" 长 {ee.GetLength():0.###}"; } catch { } }
+                    log($"    边 {curves.Count}: {nx.GetType().Name} #{nx.Tag}{len}");
+                }
+                else
+                {
+                    log($"  [警告] 轨迹边 tag={Convert.ToInt32(t)} 没解析出对象");
+                }
+            }
+            if (curves.Count == 0)
+            {
+                log("  [警告] 轨迹边：没有可用的边/曲线");
+                return null;
+            }
+
+            // 过第一条边起点、法向 +Z 的边界平面（与平面铣的等价平面一致）
+            var pick = new Point3d(0, 0, 0);
+            if (curves[0] is Edge e0)
+                e0.GetVertices(out pick, out _);
+
+            builder = setup.CAMGroupCollection.CreateMillBoundaryGeomBuilder(fg);
+            Boundary pb = builder.PartBoundary;
+            BoundarySetList list = pb.BoundaryList;
+            BoundarySet? bs = list.Length > 0 ? list.FindItem(0) : null;
+            if (bs == null)
+            {
+                bs = pb.CreateBoundarySet();
+                list.Append(bs);
+            }
+
+            Plane bPlane = work.Planes.CreatePlane(
+                pick, new Vector3d(0, 0, 1), SmartObject.UpdateOption.AfterModeling);
+            bs.Plane = bPlane;
+            bs.BoundaryType = BoundarySet.BoundaryTypes.Open;
+            bs.PlaneType = BoundarySet.PlaneTypes.UserDefined;
+            bs.ToolSide = BoundarySet.ToolSideTypes.InsideOrLeft;
+            bs.ToolPosition = BoundarySet.ToolPositionTypes.Contact;
+
+            Matrix3x3 viewMatrix = work.ModelingViews.WorkView.Matrix;
+            bs.AppendCurves(curves.ToArray(), pick, viewMatrix);
+
+            int members = bs.BoundaryMemberList.Length;
+            log($"  [轨迹] AppendCurves: {curves.Count} 条边 → BoundaryMemberList {members} 段");
+            if (members == 0)
+            {
+                log("  [警告] 轨迹边写入后 BoundaryMemberList 仍为 0");
+                return null;
+            }
+
+            NXObject committed = builder.Commit();
+            if (committed is FeatureGeometry fgAfter)
+            {
+                fg = fgAfter;
+                group = fgAfter;
+            }
+            builder.Destroy();
+            builder = null;
+
+            // 读回确认：重新开 builder，数边界集 / 成员
+            builder = setup.CAMGroupCollection.CreateMillBoundaryGeomBuilder(fg);
+            Boundary rb = builder.PartBoundary;
+            int setCount = rb.BoundaryList.Length;
+            int memberCount = 0;
+            for (int i = 0; i < setCount; i++)
+                memberCount += rb.BoundaryList.FindItem(i).BoundaryMemberList.Length;
+            log($"  [轨迹] MILL_BND 读回: {setCount} 个边界集 / {memberCount} 段");
+            if (memberCount == 0)
+            {
+                log("  [警告] MILL_BND 读回没有边界成员");
+                return null;
+            }
+
+            log($"  [轨迹] 轨迹边已写入几何组: {group.Name}（开放 / 内侧 / 接触 / 用户定义平面 z={pick.Z:0.###}）");
+            return group;
+        }
+        catch (Exception ex)
+        {
+            Exception actual = ex.InnerException ?? ex;
+            log($"  [警告] 建轨迹 MILL_BND 几何组失败: {actual.GetType().Name}: {actual.Message}");
+            return null;
+        }
+        finally
+        {
+            if (builder != null)
+            {
+                try { builder.Destroy(); } catch { }
+            }
+        }
+    }
+
+    /// <summary>
     /// B 新工序（MILL_USER）自己的参数 → 工序属性；Generate 时 udop() 读。
     ///   · 试验 DLL 现有：TRT_LEN / TRT_STEP / TRT_PASSES
     ///   · 新增切削层：TRT_Z_MODE / TRT_Z_VALUES（绝对）/ TRT_Z0 / TRT_ZSTEP / TRT_ZCOUNT（增量）
@@ -327,6 +475,10 @@ internal static class OpCreate
             string zValues = string.IsNullOrWhiteSpace(st.ZValues) ? "0" : st.ZValues.Trim();
             string process = st.ProcessType == "增材" ? "ADDITIVE"
                 : (st.ProcessType == "焊接" ? "WELDING" : "MILL");
+            string pattern = string.IsNullOrWhiteSpace(st.CutPattern) ? "轮廓" : st.CutPattern.Trim();
+            string stepType = string.IsNullOrWhiteSpace(st.StepoverType) ? "恒定" : st.StepoverType.Trim();
+            string closedEntry = string.IsNullOrWhiteSpace(st.ClosedEntry) ? "螺旋" : st.ClosedEntry.Trim();
+            string openEntry = string.IsNullOrWhiteSpace(st.OpenEntry) ? "圆弧" : st.OpenEntry.Trim();
 
 #pragma warning disable CS0618   // 旧 SetAttribute / GetRealAttribute 是测通的那套属性接口；UDOP 用同名读取
             op.SetAttribute("TRT_PROCESS", process);
@@ -338,12 +490,17 @@ internal static class OpCreate
             op.SetAttribute("TRT_Z0", (double)st.Z0);
             op.SetAttribute("TRT_ZSTEP", (double)st.ZStep);
             op.SetAttribute("TRT_ZCOUNT", st.ZCount);
+            op.SetAttribute("TRT_PATTERN", pattern);
+            op.SetAttribute("TRT_STEPOVER_TYPE", stepType);
+            op.SetAttribute("TRT_CLOSED_ENTRY", closedEntry);
+            op.SetAttribute("TRT_OPEN_ENTRY", openEntry);
 #pragma warning restore CS0618
 
             string zDesc = zMode == "INC"
                 ? $"INC 起始Z={st.Z0} 每层={st.ZStep} 层数={st.ZCount}"
                 : $"ABS Z=[{zValues}]";
-            log($"  UDOP 参数已写工序属性: TRT_PROCESS={process} TRT_LEN=20 TRT_STEP={st.Stepover} TRT_PASSES=1；{zDesc}");
+            log($"  UDOP 参数已写工序属性: TRT_PROCESS={process} TRT_PATTERN={pattern} TRT_STEPOVER_TYPE={stepType}"
+                + $" TRT_CLOSED_ENTRY={closedEntry} TRT_OPEN_ENTRY={openEntry} TRT_LEN=20 TRT_STEP={st.Stepover} TRT_PASSES=1；{zDesc}");
         }
         catch (Exception ex)
         {

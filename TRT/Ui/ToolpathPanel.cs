@@ -44,6 +44,10 @@ public sealed class ToolpathSettings
     public decimal Z0 = 0.0m;
     public decimal ZStep = 1.0m;
     public int ZCount = 1;
+    /// <summary>全功能加工非切削移动：封闭进刀（螺旋 / 插削 / 沿形状斜进刀）</summary>
+    public string ClosedEntry = "螺旋";
+    /// <summary>全功能加工非切削移动：开放进刀（圆弧 / 线性）</summary>
+    public string OpenEntry = "圆弧";
     public decimal FeedRate = 1000m;
     public decimal SpindleRpm = 3000m;
 

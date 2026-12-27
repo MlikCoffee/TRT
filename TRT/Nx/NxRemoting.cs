@@ -18,7 +18,17 @@ namespace TRT;
 /// </summary>
 internal static class NxRemoting
 {
-    public const int DefaultPort = 4567;
+    /// <summary>
+    /// 默认端口 4567；可用环境变量 TRT_NX_PORT 覆盖（与 TrtNxServer 一致，
+    /// 便于同时开多个 NX 会话 / 隔离测试，不影响默认端口）。
+    /// </summary>
+    public static int DefaultPort { get; } = ReadDefaultPort();
+
+    private static int ReadDefaultPort()
+    {
+        string? s = Environment.GetEnvironmentVariable("TRT_NX_PORT");
+        return int.TryParse(s, out int p) && p > 0 && p < 65536 ? p : 4567;
+    }
 
     public static Session? Session { get; private set; }
     public static UFSession? Uf { get; private set; }

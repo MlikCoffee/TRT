@@ -382,9 +382,10 @@ public sealed partial class MainForm : Form
         w.FacesSelectRequested += async (_, _) => await PickForOpWindow("area");
         w.BoundarySelectRequested += async (_, _) => await PickForOpWindow("boundary");
         w.FloorSelectRequested += async (_, _) => await PickForOpWindow("floor");
+        w.TrajectorySelectRequested += async (_, _) => await PickForOpWindow("trajectory");
         w.PointsPickRequested += async (_, _) => await PickCutLayerPoints();
         w.ApplyRequested += async (_, _) => await CreateFromOpWindow(w.LastSettings, w.LastCutSets,
-            w.LastBlankTag, w.LastCheckTag, w.LastBoundaryTags, w.LastFloorTag);
+            w.LastBlankTag, w.LastCheckTag, w.LastBoundaryTags, w.LastFloorTag, w.LastTrajectoryTags);
 
         w.FormClosed += async (_, _) =>
         {
@@ -394,8 +395,9 @@ public sealed partial class MainForm : Form
             Tag cTag = w.LastCheckTag;
             Tag[] bndTags = w.LastBoundaryTags;
             Tag flrTag = w.LastFloorTag;
+            Tag[] trajTags = w.LastTrajectoryTags;
             if (w.DialogResult == DialogResult.OK && st != null)
-                await CreateFromOpWindow(st, sets, bTag, cTag, bndTags, flrTag);
+                await CreateFromOpWindow(st, sets, bTag, cTag, bndTags, flrTag, trajTags);
 
             _opWindow = null;
         };
@@ -439,6 +441,7 @@ public sealed partial class MainForm : Form
 
         bool isFace = kind == "area" || kind == "floor";
         bool isBoundary = kind == "boundary";
+        bool isTrajectory = kind == "trajectory";
 
         string label = kind switch
         {
@@ -447,11 +450,12 @@ public sealed partial class MainForm : Form
             "check" => "检查体",
             "boundary" => "边界（曲线/边）",
             "floor" => "底面（面）",
+            "trajectory" => "轨迹边（边/曲线）",
             _ => "切削区域"
         };
 
         SetBusy(true, $"NX 状态：请选择{label} ...");
-        Log($"请在 NX 图形窗口中选择{label}{(isBoundary ? "（边/曲线）" : isFace ? "的面" : "（实体）")} ...");
+        Log($"请在 NX 图形窗口中选择{label}{((isBoundary || isTrajectory) ? "（边/曲线）" : isFace ? "的面" : "（实体）")} ...");
 
         try
         {
@@ -460,7 +464,7 @@ public sealed partial class MainForm : Form
                 UI ui = NxRemoting.Ui!;
                 var scope = NXOpen.Selection.SelectionScope.WorkPart;
 
-                if (isBoundary)
+                if (isBoundary || isTrajectory)
                 {
                     NXObject[]? bObjs = null;
                     ui.SelectionManager.SelectObjects($"选择{label}", $"选择{label}", scope,
@@ -500,6 +504,14 @@ public sealed partial class MainForm : Form
                 Tag[] bndTags = picked.Select(o => o.Tag).ToArray();
                 _opWindow?.SetBoundary(bndTags, $"已选 {bndTags.Length} 条曲线/边");
                 Log($"已选择边界: {bndTags.Length} 条曲线/边");
+                return;
+            }
+
+            if (kind == "trajectory")
+            {
+                Tag[] trajTags = picked.Select(o => o.Tag).ToArray();
+                _opWindow?.SetTrajectory(trajTags, $"已选 {trajTags.Length} 条边（生成时写入 MILL_BND）");
+                Log($"已选择轨迹边: {trajTags.Length} 条边（创建时写入 MILL_BND 几何组）");
                 return;
             }
 
@@ -674,7 +686,8 @@ public sealed partial class MainForm : Form
     /// <summary>用工序窗口的参数真正创建工序</summary>
     private async Task CreateFromOpWindow(ToolpathSettings? st, List<Tag[]>? cutSets,
                                           Tag blankTag, Tag checkTag,
-                                          Tag[]? boundaryTags = null, Tag floorTag = default)
+                                          Tag[]? boundaryTags = null, Tag floorTag = default,
+                                          Tag[]? trajectoryTags = null)
     {
         if (st == null) return;
         if (_session == null) { Log("请先连接 NX。"); return; }
@@ -699,7 +712,8 @@ public sealed partial class MainForm : Form
                return OpCreate.OnPart(session, work, typeName, subtypeName, st.OperationName,
                     st.ToolName, st, body, Log, false, false, faces,
                     blankTag: blankTag, checkTag: checkTag,
-                    boundaryTags: boundaryTags, floorTag: floorTag);
+                    boundaryTags: boundaryTags, floorTag: floorTag,
+                    trajectoryTags: trajectoryTags);
             });
 
             if (!ok)

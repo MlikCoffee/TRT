@@ -26,6 +26,8 @@ public sealed class OperationWindow : Form
 
     private TextBox _txtName = null!;
     private ComboBox _cmbType = null!, _cmbTool = null!, _cmbPattern = null!, _cmbStepType = null!;
+    private Label _lblStep = null!;
+    private ComboBox _cmbClosedEntry = null!, _cmbOpenEntry = null!;
     private ComboBox _cmbDepthType = null!;
     private ComboBox _cmbProcessType = null!;
     private TextBox _txtStep = null!, _txtDepth = null!;
@@ -57,6 +59,8 @@ public sealed class OperationWindow : Form
 
     // 平面铣专用：边界（曲线/边）+ 底面（面）
     private Label _lblBoundary = null!, _lblFloor = null!;
+    // 全功能加工专用：轨迹边（存进 MILL_BND 几何组，UDOP 按切削层生成轨迹）
+    private Label _lblTrajectory = null!;
     private Panel? _geoPage;
     private string _mcsText = "";
     private string _blankText = "", _checkText = "";
@@ -64,6 +68,8 @@ public sealed class OperationWindow : Form
     private string _boundaryText = "", _floorText = "";
     private NXOpen.Tag[] _boundaryTags = Array.Empty<NXOpen.Tag>();
     private NXOpen.Tag _floorTag;
+    private string _trajectoryText = "";
+    private NXOpen.Tag[] _trajectoryTags = Array.Empty<NXOpen.Tag>();
 
     private NXOpen.Tag _blankTag, _checkTag;
 
@@ -86,6 +92,9 @@ public sealed class OperationWindow : Form
 
     /// <summary>请求在 NX 里选择边界（曲线/边）</summary>
     public event EventHandler? BoundarySelectRequested;
+
+    /// <summary>请求在 NX 里选择轨迹边（全功能加工）</summary>
+    public event EventHandler? TrajectorySelectRequested;
 
     /// <summary>请求在 NX 里选择底面（面）</summary>
     public event EventHandler? FloorSelectRequested;
@@ -151,7 +160,7 @@ public sealed class OperationWindow : Form
             ForeColor = Theme.TextMuted,
             TextAlign = ContentAlignment.MiddleLeft,
             Padding = new Padding(14, 0, 0, 0),
-            Text = "提示：几何体页会读取 WORKPIECE 的部件/毛坯/检查体；3D 切削区域可选多个集"
+            Text = "提示：几何体页读取 WORKPIECE 的部件/毛坯/检查体；全功能加工可设轨迹边 / 切削区域；3D 切削区域可选多个集"
         };
 
         Controls.Add(_host);
@@ -169,6 +178,7 @@ public sealed class OperationWindow : Form
             LastCheckTag = _checkTag;
             LastBoundaryTags = _boundaryTags;
             LastFloorTag = _floorTag;
+            LastTrajectoryTags = _trajectoryTags;
             DialogResult = DialogResult.OK;
             Close();
         };
@@ -180,6 +190,7 @@ public sealed class OperationWindow : Form
             LastCheckTag = _checkTag;
             LastBoundaryTags = _boundaryTags;
             LastFloorTag = _floorTag;
+            LastTrajectoryTags = _trajectoryTags;
             ApplyRequested?.Invoke(this, EventArgs.Empty);
         };
         btnCancel.Click += (_, _) => { DialogResult = DialogResult.Cancel; Close(); };
@@ -232,7 +243,7 @@ public sealed class OperationWindow : Form
         _pages["进给率和速度"] = BuildFeedPage();
         _pages["切削层"] = BuildCutLevelPage();
         _pages["策略"] = BuildTipPage("策略", "陡峭/非陡峭策略、合并距离等，后续版本接入。");
-        _pages["非切削移动"] = BuildTipPage("非切削移动", "进刀/退刀/转移/避让，后续版本接入。");
+        _pages["非切削移动"] = BuildNonCuttingPage();
         _pages["选项"] = BuildOptionsPage();
 
         foreach (var p in _pages.Values)
@@ -269,8 +280,7 @@ public sealed class OperationWindow : Form
         // 平面铣用开放边界，默认必须「轮廓」；跟随部件/跟随周边会生成空刀轨。
         _cmbType.SelectedIndexChanged += (_, _) =>
         {
-            if (_cmbPattern != null)
-                _cmbPattern.SelectedIndex = SelectedOperationType == "平面铣" ? 2 : 0;
+            UpdatePatternOptions();
             RebuildGeometryPage();
             UpdateCutLevelPage();
         };
@@ -300,26 +310,63 @@ public sealed class OperationWindow : Form
         y += 42;
 
         _cmbPattern = new ComboBox { Location = new Point(430, y), Size = new Size(300, 28), DropDownStyle = ComboBoxStyle.DropDownList };
-        _cmbPattern.Items.AddRange(new object[] { "跟随部件", "跟随周边", "轮廓" });
-        _cmbPattern.SelectedIndex = 2;   // 平面铣默认轮廓（开放边界不能用跟随部件）
         g2.Controls.Add(RowLabel("切削模式", 12, y));
         g2.Controls.Add(_cmbPattern);
         y += 42;
 
         _cmbStepType = new ComboBox { Location = new Point(430, y), Size = new Size(300, 28), DropDownStyle = ComboBoxStyle.DropDownList };
-        _cmbStepType.Items.AddRange(new object[] { "恒定", "刀具百分比", "残余高度" });
-        _cmbStepType.SelectedIndex = 0;
+        _cmbStepType.SelectedIndexChanged += (_, _) => UpdateStepLabel();
         g2.Controls.Add(RowLabel("步距模式", 12, y));
         g2.Controls.Add(_cmbStepType);
         y += 42;
 
         _txtStep = MakeText(430, y, 300, "70");
-        g2.Controls.Add(RowLabel("步距 mm", 12, y));
+        _lblStep = RowLabel("步距 mm", 12, y);
+        g2.Controls.Add(_lblStep);
         g2.Controls.Add(_txtStep);
 
+        UpdatePatternOptions();
         page.Controls.Add(g1);
         page.Controls.Add(g2);
         return page;
+    }
+
+    /// <summary>
+    /// 按工序类型切换「切削模式 / 步距模式」的可选项：
+    ///   · 全功能加工：切削模式 = 轮廓 / 上下往复 / 平面往复 / 螺旋 / 点位；步距模式 = 恒定 / 刀具百分比
+    ///   · 平面铣 / 3D：沿用 跟随部件 / 跟随周边 / 轮廓；恒定 / 刀具百分比 / 残余高度
+    /// </summary>
+    private void UpdatePatternOptions()
+    {
+        if (_cmbPattern == null || _cmbStepType == null) return;
+
+        string opType = SelectedOperationType;
+        bool isUser = opType == "全功能加工";
+        bool isPlanar = opType == "平面铣";
+
+        _cmbPattern.Items.Clear();
+        _cmbPattern.Items.AddRange(isUser
+            ? new object[] { "轮廓", "上下往复", "平面往复", "螺旋", "点位" }
+            : new object[] { "跟随部件", "跟随周边", "轮廓" });
+        // 全功能加工 / 平面铣默认轮廓；3D 默认跟随部件
+        _cmbPattern.SelectedIndex = isUser ? 0 : (isPlanar ? 2 : 0);
+
+        _cmbStepType.Items.Clear();
+        _cmbStepType.Items.AddRange(isUser
+            ? new object[] { "恒定", "刀具百分比" }
+            : new object[] { "恒定", "刀具百分比", "残余高度" });
+        _cmbStepType.SelectedIndex = 0;
+
+        UpdateStepLabel();
+    }
+
+    /// <summary>全功能加工选「刀具百分比」时，步距标签改成 %；其余仍是 mm</summary>
+    private void UpdateStepLabel()
+    {
+        if (_lblStep == null) return;
+        bool isUser = SelectedOperationType == "全功能加工";
+        bool pct = isUser && _cmbStepType.SelectedItem?.ToString() == "刀具百分比";
+        _lblStep.Text = pct ? "步距 %" : "步距 mm";
     }
 
     private Panel BuildCutLevelPage()
@@ -620,7 +667,7 @@ public sealed class OperationWindow : Form
     /// 按当前「工序类型」重建几何体页。
     ///   · 平面铣        → 部件、边界（曲线/边）、底面（面）、毛坯、检查体
     ///   · 型腔铣/等高       → 部件、毛坯、检查体、切削区域（集列表）
-    ///   · 全功能加工       → MCS、部件、毛坯、检查体（不显示切削区域）
+    ///   · 全功能加工       → MCS、部件、轨迹边（选边存 MILL_BND）、毛坯、检查体
     /// </summary>
     private void RebuildGeometryPage()
     {
@@ -629,6 +676,7 @@ public sealed class OperationWindow : Form
         string opType = SelectedOperationType;
         bool isPlanar = opType == "平面铣";
         bool is3D = opType == "型腔铣" || opType == "等高轮廓铣";
+        bool isUser = opType == "全功能加工";
 
         _geoPage.SuspendLayout();
         _geoPage.Controls.Clear();
@@ -639,9 +687,10 @@ public sealed class OperationWindow : Form
         _lblCheck = null!;
         _lblBoundary = null!;
         _lblFloor = null!;
+        _lblTrajectory = null!;
         _gridSets = null!;
 
-        var g = Group(isPlanar ? "几何体（平面铣）" : "几何体", 0, 0, 760, 520, out int t);
+        var g = Group(isPlanar ? "几何体（平面铣）" : "几何体", 0, 0, 760, isUser ? 560 : 520, out int t);
 
         // ---- MCS 坐标（只读，从 WORKPIECE 上级 MCS 读取）----
         int y = t;
@@ -707,6 +756,48 @@ public sealed class OperationWindow : Form
             y += 46;
         }
 
+        if (isUser)
+        {
+            // ---- 轨迹边（边/曲线）→ 创建时写入 MILL_BND 几何组 ----
+            _lblTrajectory = MakeSlot(y);
+            var bt = MakePickButton(y, "选边");
+            bt.Click += (_, _) => TrajectorySelectRequested?.Invoke(this, EventArgs.Empty);
+            var bc = new Button
+            {
+                Text = "清除",
+                Location = new Point(676, y + 2),
+                Size = new Size(76, 30),
+                UseVisualStyleBackColor = true
+            };
+            bc.Click += (_, _) =>
+            {
+                _trajectoryTags = Array.Empty<NXOpen.Tag>();
+                _trajectoryText = "";
+                if (_lblTrajectory != null)
+                {
+                    _lblTrajectory.Text = "未选择";
+                    _lblTrajectory.ForeColor = Theme.TextMuted;
+                }
+            };
+            g.Controls.Add(RowLabel("轨迹边（边/曲线）", 12, y));
+            g.Controls.Add(_lblTrajectory);
+            g.Controls.Add(bt);
+            g.Controls.Add(bc);
+            if (!string.IsNullOrEmpty(_trajectoryText))
+            {
+                _lblTrajectory.Text = _trajectoryText;
+                _lblTrajectory.ForeColor = Theme.Text;
+            }
+            y += 46;
+        }
+
+        if (isUser)
+        {
+            // ---- 切削区域（集列表；先收集面，MILL_AREA 几何组后续接入）----
+            BuildCutAreaGrid(g, y, 90);
+            y += 100;
+        }
+
         // ---- 毛坯 ----
         _lblBlank = MakeSlot(y);
         var b2 = MakePickButton(y, "选择");
@@ -738,38 +829,7 @@ public sealed class OperationWindow : Form
         int tipY;
         if (is3D)
         {
-            // ---- 切削区域（集列表）----
-            g.Controls.Add(RowLabel("切削区域", 12, y));
-
-            _gridSets = new DataGridView
-            {
-                Location = new Point(150, y),
-                Size = new Size(430, 130),
-                AllowUserToAddRows = false,
-                AllowUserToDeleteRows = false,
-                RowHeadersVisible = false,
-                ReadOnly = true,
-                MultiSelect = false,
-                SelectionMode = DataGridViewSelectionMode.FullRowSelect,
-                BackgroundColor = Color.White,
-                BorderStyle = BorderStyle.FixedSingle,
-                AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill
-            };
-            _gridSets.Columns.Add("cSet", "集");
-            _gridSets.Columns.Add("cCount", "项数");
-            _gridSets.Columns[0].FillWeight = 40;
-            _gridSets.Columns[1].FillWeight = 60;
-            g.Controls.Add(_gridSets);
-            RefreshSets();
-
-            var btnAdd = new Button { Text = "添加集", Location = new Point(590, y), Size = new Size(80, 30), UseVisualStyleBackColor = true };
-            btnAdd.Click += (_, _) => FacesSelectRequested?.Invoke(this, EventArgs.Empty);
-
-            var btnDel = new Button { Text = "删除集", Location = new Point(590, y + 36), Size = new Size(80, 30), UseVisualStyleBackColor = true };
-            btnDel.Click += (_, _) => RemoveSelectedSet();
-
-            g.Controls.Add(btnAdd);
-            g.Controls.Add(btnDel);
+            BuildCutAreaGrid(g, y, 130);
             tipY = y + 140;
         }
         else
@@ -805,9 +865,8 @@ public sealed class OperationWindow : Form
             tipText = "全功能加工：\r\n" +
                       "  MCS：只读（读取 WORKPIECE 上级的 MCS）\r\n" +
                       partLine +
-                      "  毛坯：沿用 WORKPIECE 已有毛坯；都没有才自动块（四周 5mm）\r\n" +
-                      "  检查体：避让几何，可不选\r\n" +
-                      "  全功能加工不显示切削区域";
+                      "  轨迹边：存 MILL_BND（不选则用默认试验线）；切削区域：存 MILL_AREA（待接）\r\n" +
+                      "  毛坯 / 检查体：沿用 WORKPIECE 已有；没有毛坯才自动块（四周 5mm）";
         }
 
         var tip = new Label
@@ -821,6 +880,42 @@ public sealed class OperationWindow : Form
 
         _geoPage.Controls.Add(g);
         _geoPage.ResumeLayout();
+    }
+
+    /// <summary>切削区域（面集列表）：全功能加工和 3D 工序共用；每个「集」是一组面</summary>
+    private void BuildCutAreaGrid(Panel g, int y, int height)
+    {
+        g.Controls.Add(RowLabel("切削区域", 12, y));
+
+        _gridSets = new DataGridView
+        {
+            Location = new Point(150, y),
+            Size = new Size(430, height),
+            AllowUserToAddRows = false,
+            AllowUserToDeleteRows = false,
+            RowHeadersVisible = false,
+            ReadOnly = true,
+            MultiSelect = false,
+            SelectionMode = DataGridViewSelectionMode.FullRowSelect,
+            BackgroundColor = Color.White,
+            BorderStyle = BorderStyle.FixedSingle,
+            AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill
+        };
+        _gridSets.Columns.Add("cSet", "集");
+        _gridSets.Columns.Add("cCount", "项数");
+        _gridSets.Columns[0].FillWeight = 40;
+        _gridSets.Columns[1].FillWeight = 60;
+        g.Controls.Add(_gridSets);
+        RefreshSets();
+
+        var btnAdd = new Button { Text = "添加集", Location = new Point(590, y), Size = new Size(80, 30), UseVisualStyleBackColor = true };
+        btnAdd.Click += (_, _) => FacesSelectRequested?.Invoke(this, EventArgs.Empty);
+
+        var btnDel = new Button { Text = "删除集", Location = new Point(590, y + 36), Size = new Size(80, 30), UseVisualStyleBackColor = true };
+        btnDel.Click += (_, _) => RemoveSelectedSet();
+
+        g.Controls.Add(btnAdd);
+        g.Controls.Add(btnDel);
     }
 
     /// <summary>一行里用来显示"已选择 xxx"的文本框样式标签</summary>
@@ -887,11 +982,26 @@ public sealed class OperationWindow : Form
         if (_lblFloor != null) { _lblFloor.Text = text; _lblFloor.ForeColor = Theme.Text; }
     }
 
+    /// <summary>回填轨迹边（全功能加工，存进 MILL_BND）</summary>
+    public void SetTrajectory(NXOpen.Tag[] tags, string text)
+    {
+        _trajectoryTags = tags ?? Array.Empty<NXOpen.Tag>();
+        _trajectoryText = text;
+        if (_lblTrajectory != null)
+        {
+            _lblTrajectory.Text = string.IsNullOrEmpty(_trajectoryText) ? "未选择" : _trajectoryText;
+            _lblTrajectory.ForeColor = string.IsNullOrEmpty(_trajectoryText) ? Theme.TextMuted : Theme.Text;
+        }
+    }
+
     /// <summary>边界（平面铣）—— 窗口关闭后仍可用</summary>
     public NXOpen.Tag[] LastBoundaryTags { get; private set; } = Array.Empty<NXOpen.Tag>();
 
     /// <summary>底面（平面铣）—— Tag</summary>
     public NXOpen.Tag LastFloorTag { get; private set; }
+
+    /// <summary>轨迹边（全功能加工，创建时写入 MILL_BND）—— 窗口关闭后仍可用</summary>
+    public NXOpen.Tag[] LastTrajectoryTags { get; private set; } = Array.Empty<NXOpen.Tag>();
 
     /// <summary>毛坯 Tag（窗口关闭后仍可用）</summary>
     public NXOpen.Tag LastBlankTag { get; private set; }
@@ -1135,6 +1245,46 @@ public sealed class OperationWindow : Form
         return page;
     }
 
+    /// <summary>
+    /// 非切削移动（全功能加工）：封闭进刀 / 开放进刀两个下拉。
+    /// 先只保存选择（写工序属性 TRT_CLOSED_ENTRY / TRT_OPEN_ENTRY），进退刀轨迹后续接入。
+    /// </summary>
+    private Panel BuildNonCuttingPage()
+    {
+        var page = new Panel { BackColor = Theme.WindowBg };
+        var g = Group("非切削移动", 0, 0, 760, 420, out int t);
+        int y = t;
+
+        _cmbClosedEntry = new ComboBox { Location = new Point(430, y), Size = new Size(300, 28), DropDownStyle = ComboBoxStyle.DropDownList };
+        _cmbClosedEntry.Items.AddRange(new object[] { "螺旋", "插削", "沿形状斜进刀" });
+        _cmbClosedEntry.SelectedIndex = 0;
+        g.Controls.Add(RowLabel("封闭进刀", 12, y));
+        g.Controls.Add(_cmbClosedEntry);
+        y += 46;
+
+        _cmbOpenEntry = new ComboBox { Location = new Point(430, y), Size = new Size(300, 28), DropDownStyle = ComboBoxStyle.DropDownList };
+        _cmbOpenEntry.Items.AddRange(new object[] { "圆弧", "线性" });
+        _cmbOpenEntry.SelectedIndex = 0;
+        g.Controls.Add(RowLabel("开放进刀", 12, y));
+        g.Controls.Add(_cmbOpenEntry);
+        y += 56;
+
+        g.Controls.Add(new Label
+        {
+            Text = "非切削移动（全功能加工）：\r\n" +
+                   "  · 封闭进刀：螺旋 / 插削 / 沿形状斜进刀；\r\n" +
+                   "  · 开放进刀：圆弧 / 线性；\r\n" +
+                   "  · 这里先保存选择到工序属性（TRT_CLOSED_ENTRY / TRT_OPEN_ENTRY），进退刀轨迹后续接入。",
+            AutoSize = true,
+            MaximumSize = new Size(720, 0),
+            Location = new Point(12, y),
+            ForeColor = Theme.TextMuted
+        });
+
+        page.Controls.Add(g);
+        return page;
+    }
+
     /// <summary>选项页：加工类型（铣削 / 增材 / 焊接）</summary>
     private Panel BuildOptionsPage()
     {
@@ -1268,6 +1418,8 @@ public sealed class OperationWindow : Form
             Z0 = ParseDecInRange(_txtZ0.Text, 0m, -10000m, 10000m),
             ZStep = ParseDecInRange(_txtZStep.Text, 1m, 0.001m, 1000m),
             ZCount = (int)ParseDecInRange(_txtZCount.Text, 1m, 1m, 1000m),
+            ClosedEntry = _cmbClosedEntry?.SelectedItem?.ToString() ?? "螺旋",
+            OpenEntry = _cmbOpenEntry?.SelectedItem?.ToString() ?? "圆弧",
             SpindleRpm = ParseDec(_txtRpm.Text, 3000),
             FeedRate = ParseDec(_txtFeed.Text, 1000)
         };
