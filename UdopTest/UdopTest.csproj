@@ -50,4 +50,9 @@
     </Reference>
   </ItemGroup>
 
+  <!-- 纯规划库（独立 net48/x64，仅 BCL）；生成时与 TRT_UdopTest.dll 同目录部署 -->
+  <ItemGroup>
+    <ProjectReference Include="..\TrtEngine\TrtEngine.csproj" />
+  </ItemGroup>
+
 </Project>

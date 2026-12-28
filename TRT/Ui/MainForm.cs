@@ -510,8 +510,8 @@ public sealed partial class MainForm : Form
             if (kind == "trajectory")
             {
                 Tag[] trajTags = picked.Select(o => o.Tag).ToArray();
-                _opWindow?.SetTrajectory(trajTags, $"已选 {trajTags.Length} 条边（生成时写入 MILL_BND）");
-                Log($"已选择轨迹边: {trajTags.Length} 条边（创建时写入 MILL_BND 几何组）");
+                _opWindow?.SetTrajectory(trajTags, $"已选 {trajTags.Length} 条边（创建时写入属性快照）");
+                Log($"已选择轨迹边: {trajTags.Length} 条边（创建时离散写入工序属性快照）");
                 return;
             }
 

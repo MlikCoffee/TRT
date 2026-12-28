@@ -292,6 +292,14 @@ class Program
             return;
         }
 
+        // 生产 v1 端到端验收（对测试副本：建工序→快照→生成→保存重开→再生成）
+        if (args.Length >= 2 && args[0].Equals("--test-v1", StringComparison.OrdinalIgnoreCase))
+        {
+            try { V1Test.Run(args[1]); }
+            catch (Exception ex) { Console.WriteLine(">>> 异常: " + ex.GetType().Name + " " + ex.Message); }
+            return;
+        }
+
         // 测试：生成自定义刀轨 CLSF 并导入 NX
         if (args.Any(a => a.Equals("--test-clsf", StringComparison.OrdinalIgnoreCase)))
         {

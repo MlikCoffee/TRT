@@ -59,7 +59,7 @@ public sealed class OperationWindow : Form
 
     // 平面铣专用：边界（曲线/边）+ 底面（面）
     private Label _lblBoundary = null!, _lblFloor = null!;
-    // 全功能加工专用：轨迹边（存进 MILL_BND 几何组，UDOP 按切削层生成轨迹）
+    // 全功能加工专用：轨迹边（创建时离散写入工序属性快照，UDOP 按切削层生成轨迹）
     private Label _lblTrajectory = null!;
     private Panel? _geoPage;
     private string _mcsText = "";
@@ -667,7 +667,7 @@ public sealed class OperationWindow : Form
     /// 按当前「工序类型」重建几何体页。
     ///   · 平面铣        → 部件、边界（曲线/边）、底面（面）、毛坯、检查体
     ///   · 型腔铣/等高       → 部件、毛坯、检查体、切削区域（集列表）
-    ///   · 全功能加工       → MCS、部件、轨迹边（选边存 MILL_BND）、毛坯、检查体
+    ///   · 全功能加工       → MCS、部件、轨迹边（选边存工序属性快照）、毛坯、检查体
     /// </summary>
     private void RebuildGeometryPage()
     {
@@ -758,7 +758,7 @@ public sealed class OperationWindow : Form
 
         if (isUser)
         {
-            // ---- 轨迹边（边/曲线）→ 创建时写入 MILL_BND 几何组 ----
+            // ---- 轨迹边（边/曲线）→ 创建时离散写入工序属性快照 ----
             _lblTrajectory = MakeSlot(y);
             var bt = MakePickButton(y, "选边");
             bt.Click += (_, _) => TrajectorySelectRequested?.Invoke(this, EventArgs.Empty);
@@ -865,7 +865,7 @@ public sealed class OperationWindow : Form
             tipText = "全功能加工：\r\n" +
                       "  MCS：只读（读取 WORKPIECE 上级的 MCS）\r\n" +
                       partLine +
-                      "  轨迹边：存 MILL_BND（不选则用默认试验线）；切削区域：存 MILL_AREA（待接）\r\n" +
+                      "  轨迹边：选边后创建时写入工序属性快照（v1 必须选，不再画试验线）；切削区域：待接\r\n" +
                       "  毛坯 / 检查体：沿用 WORKPIECE 已有；没有毛坯才自动块（四周 5mm）";
         }
 
@@ -982,7 +982,7 @@ public sealed class OperationWindow : Form
         if (_lblFloor != null) { _lblFloor.Text = text; _lblFloor.ForeColor = Theme.Text; }
     }
 
-    /// <summary>回填轨迹边（全功能加工，存进 MILL_BND）</summary>
+    /// <summary>回填轨迹边（全功能加工，创建时离散写入工序属性快照）</summary>
     public void SetTrajectory(NXOpen.Tag[] tags, string text)
     {
         _trajectoryTags = tags ?? Array.Empty<NXOpen.Tag>();
@@ -1000,7 +1000,7 @@ public sealed class OperationWindow : Form
     /// <summary>底面（平面铣）—— Tag</summary>
     public NXOpen.Tag LastFloorTag { get; private set; }
 
-    /// <summary>轨迹边（全功能加工，创建时写入 MILL_BND）—— 窗口关闭后仍可用</summary>
+    /// <summary>轨迹边（全功能加工，创建时写入工序属性快照）—— 窗口关闭后仍可用</summary>
     public NXOpen.Tag[] LastTrajectoryTags { get; private set; } = Array.Empty<NXOpen.Tag>();
 
     /// <summary>毛坯 Tag（窗口关闭后仍可用）</summary>

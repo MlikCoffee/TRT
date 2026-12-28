@@ -1,4 +1,6 @@
+using System.Globalization;
 using System.Reflection;
+using System.Text;
 using NXOpen;
 using NXOpen.CAM;
 using NXOpen.UF;
@@ -181,22 +183,25 @@ internal static class OpCreate
         bool hasFloor = Convert.ToInt32(floorTag) != 0;
         bool hasTrajectory = trajectoryTags != null && trajectoryTags.Length > 0;
 
-        // ---- 全功能加工选边：把选中的边写进 MILL_BND 几何组，工序挂在该组下 ----
-        // 边作为 NX 几何存在几何组的 PartBoundary 里；UDOP 生成时从工序的
-        // ParentGeometry（MILL_BND）读边界成员，离散成点列，再按切削层 Z 铺轨迹。
-        NCGroup opGeom = geom!;
+        // ---- 全功能加工选边：离散成工序属性快照（不再建 MILL_BND / 几何组） ----
+        // 工序直接挂 WORKPIECE；选中的边/曲线在创建前离散成 MCS XY 点列，工序创建后
+        // 写入 TRT_TRAJ_COUNT / TRT_TRAJ_i / TRT_TRAJ_INFO，UDOP 生成时再读。
+        // v1 只验证 MCS=WCS（恒等）；非恒等直接失败，避免按错误坐标生成。
+        List<string>? trajPaths = null;
+        int trajPoints = 0;
+        string trajMcsName = "";
         if (hasTrajectory)
         {
-            log($"[轨迹] 选边 → MILL_BND 几何组（{trajectoryTags!.Length} 条边） ...");
-            NCGroup? trajGroup = CreateTrajectoryBoundaryGroup(setup, part, geom!, trajectoryTags!, log);
-            if (trajGroup == null)
+            log($"[轨迹] 选边 → 工序属性快照（{trajectoryTags!.Length} 条边/曲线） ...");
+            if (!TryBuildTrajectorySnapshot(setup, trajectoryTags!, log,
+                    out trajPaths, out trajPoints, out trajMcsName))
             {
-                LastFailure = "选边轨迹写入 MILL_BND 几何组失败（详见日志）";
+                LastFailure = "选边轨迹离散/属性快照生成失败（详见日志）";
                 log("[失败] " + LastFailure + "——已停止，不会退回试验线");
                 return false;
             }
-            opGeom = trajGroup;
         }
+        NCGroup opGeom = geom!;
 
         NXOpen.CAM.Operation newOp;
         try
@@ -212,7 +217,7 @@ internal static class OpCreate
             {
                 string pgName = "";
                 try { pgName = newOp.ParentGeometry?.Name ?? ""; } catch { }
-                log($"[轨迹] 工序父几何组: {pgName}（MILL_BND）");
+                log($"[轨迹] 工序父几何组: {pgName}（直接挂 WORKPIECE，无额外几何组）");
             }
         }
         catch (Exception ex)
@@ -242,6 +247,16 @@ internal static class OpCreate
             }
 
             if (settings != null) WriteMillUserAttributes(newOp, settings, log);
+
+            if (hasTrajectory && trajPaths != null)
+            {
+                if (!WriteTrajectoryAttributes(newOp, trajPaths, trajPoints, trajMcsName, log))
+                {
+                    LastFailure = "轨迹属性快照写入工序属性失败（详见日志）";
+                    log("[失败] " + LastFailure + "——已停止，不生成刀路");
+                    return false;
+                }
+            }
         }
 
         // ---- 切削区域（写在工序的 CutAreaGeometry 上）----
@@ -338,126 +353,173 @@ internal static class OpCreate
         return ok;
     }
 
-    /// <summary>
-    /// 选边 → MILL_BND 几何组。
-    /// 在 WORKPIECE 下建 MILL_BND（FeatureGeometry），把选中的边/曲线写进
-    /// PartBoundary（Open / UserDefined / InsideOrLeft / Contact），然后读回确认。
-    /// 返回建好的几何组；失败返回 null（调用方停止，不退回试验线）。
-    /// </summary>
-    private static NCGroup? CreateTrajectoryBoundaryGroup(CAMSetup setup, Part work, NCGroup workpiece,
-        Tag[] edgeTags, Action<string> log)
-    {
-        NCGroup? group = null;
-        MillBoundaryGeomBuilder? builder = null;
+    private const double TrajChordTol = 0.05;
+    private const double TrajAngleTol = 0.1;
+    private const double TrajStepTol = 0.0;
+    private const int MaxTrajAttributeChars = 30000;
+    private const double McsIdentityTol = 1e-6;
 
+    /// <summary>
+    /// 选边 → 轨迹属性快照（v1）。
+    /// 离散为 MCS XY 点列（4 位小数），返回每段的 "x,y;x,y;..." 字符串。
+    /// v1 只接受 MCS=WCS（恒等）；非恒等直接失败（MCS 换算放 v1.5）。
+    /// 失败返回 false（调用方停止，不退回试验线）。
+    /// </summary>
+    private static bool TryBuildTrajectorySnapshot(CAMSetup setup, Tag[] edgeTags, Action<string> log,
+        out List<string> paths, out int totalPoints, out string mcsName)
+    {
+        paths = new List<string>();
+        totalPoints = 0;
+        mcsName = "";
+
+        UFSession? uf = NxRemoting.Uf;
+        if (uf == null)
+        {
+            log("  [失败] UFSession 未连接，无法离散轨迹边");
+            return false;
+        }
+
+        WorkpieceInfo info = WorkpieceReader.Read(Sess, setup, log);
+        if (!info.HasMcs)
+        {
+            log("  [失败] 读不到 WORKPIECE 的 MCS，无法生成轨迹快照：" + info.McsText);
+            return false;
+        }
+        mcsName = info.McsName ?? "";
+        if (!IsIdentityMcs(info))
+        {
+            log("  [失败] v1 只支持 MCS=WCS（恒等），当前 " + info.McsText + "；非恒等换算放到 v1.5。");
+            return false;
+        }
+        log($"  [轨迹] MCS={info.McsName}（恒等，按 MCS XY 存快照）");
+
+        int index = 0;
+        foreach (Tag t in edgeTags)
+        {
+            TaggedObject? o = null;
+            try { o = Sess.GetObjectManager().GetTaggedObject(t); } catch { }
+            NXObject? nx = o as NXObject;
+            if (nx == null || (!(nx is Edge) && !(nx is Curve)))
+            {
+                log($"  [警告] 轨迹边 tag={Convert.ToInt32(t)} 不是边/曲线，已跳过");
+                continue;
+            }
+
+            int num = 0;
+            double[]? pts = null;
+            try { uf.Modl.AskCurvePoints(nx.Tag, TrajChordTol, TrajAngleTol, TrajStepTol, out num, out pts); }
+            catch (Exception ex)
+            {
+                Exception actual = ex.InnerException ?? ex;
+                log($"  [警告] 轨迹边 #{t} 离散失败，已跳过: {actual.Message}");
+                continue;
+            }
+            if (pts == null || num < 2)
+            {
+                log($"  [警告] 轨迹边 #{t} 离散点不足 2 个，已跳过");
+                continue;
+            }
+
+            var sb = new StringBuilder(num * 18);
+            int used = 0;
+            for (int k = 0; k < num; k++)
+            {
+                double[] m = info.ToMcs(pts[k * 3], pts[k * 3 + 1], pts[k * 3 + 2]);
+                if (k > 0) sb.Append(';');
+                sb.Append(m[0].ToString("0.####", CultureInfo.InvariantCulture));
+                sb.Append(',');
+                sb.Append(m[1].ToString("0.####", CultureInfo.InvariantCulture));
+                used++;
+            }
+
+            if (sb.Length > MaxTrajAttributeChars)
+            {
+                log($"  [失败] 轨迹边 #{t} 离散后点列过长（{used} 点，{sb.Length} 字符，上限 {MaxTrajAttributeChars}）；"
+                    + "长点列分块尚未实现，v1 暂不支持。");
+                return false;
+            }
+
+            index++;
+            paths.Add(sb.ToString());
+            totalPoints += used;
+            double length = -1;
+            if (nx is Edge ee) { try { length = ee.GetLength(); } catch { } }
+            log($"    段 {index}: {nx.GetType().Name} #{nx.Tag}"
+                + (length >= 0 ? $" 长 {length:0.###}" : "")
+                + $" → {used} 点，{sb.Length} 字符");
+        }
+
+        if (paths.Count == 0)
+        {
+            log("  [失败] 没有离散出有效的轨迹点列（至少需要 1 条 >=2 点的边/曲线）");
+            return false;
+        }
+
+        log($"  [轨迹] 属性快照已准备: {paths.Count} 段 / {totalPoints} 点，坐标=MCS");
+        return true;
+    }
+
+    private static bool IsIdentityMcs(WorkpieceInfo info)
+    {
+        double[] o = info.McsOrigin, x = info.McsXAxis, y = info.McsYAxis, z = info.McsZAxis;
+        return Near(o[0], 0) && Near(o[1], 0) && Near(o[2], 0)
+            && Near(x[0], 1) && Near(x[1], 0) && Near(x[2], 0)
+            && Near(y[0], 0) && Near(y[1], 1) && Near(y[2], 0)
+            && Near(z[0], 0) && Near(z[1], 0) && Near(z[2], 1);
+    }
+
+    private static bool Near(double a, double b) => Math.Abs(a - b) <= McsIdentityTol;
+
+    /// <summary>
+    /// 轨迹快照 → 工序属性：TRT_TRAJ_COUNT / TRT_TRAJ_i / TRT_TRAJ_INFO。
+    /// 写后回读确认；失败返回 false，不生成刀路。
+    /// </summary>
+    private static bool WriteTrajectoryAttributes(NXOpen.CAM.Operation op, List<string> paths,
+        int totalPoints, string mcsName, Action<string> log)
+    {
         try
         {
-            group = setup.CAMGroupCollection.CreateGeometryWithUserName(
-                workpiece, "mill_planar", "MILL_BND",
-                NXOpen.CAM.NCGroupCollection.UseDefaultName.True,
-                "MILL_BND", "Mill Bnd");
-            if (group is not FeatureGeometry fg)
-            {
-                log($"  [警告] 新建的几何组类型是 {group.GetType().Name}，不是 FeatureGeometry，无法写轨迹边");
-                return null;
-            }
-            log($"  [轨迹] 已建 MILL_BND 几何组: {group.Name}（父组 {workpiece.Name}）");
+            string info = "TRT OpCreate v1; paths=" + paths.Count.ToString(CultureInfo.InvariantCulture)
+                + "; points=" + totalPoints.ToString(CultureInfo.InvariantCulture)
+                + "; coords=MCS"
+                + (string.IsNullOrWhiteSpace(mcsName) ? "" : "; mcs=" + mcsName);
+            int oldCount = 0;
+            try { oldCount = op.GetIntegerAttribute("TRT_TRAJ_COUNT"); } catch { }
 
-            var curves = new List<NXObject>();
-            foreach (Tag t in edgeTags)
+#pragma warning disable CS0618   // 旧 SetAttribute / GetIntegerAttribute 是测通的那套属性接口
+            for (int i = paths.Count; i < oldCount; i++)
             {
-                TaggedObject? o = null;
-                try { o = Sess.GetObjectManager().GetTaggedObject(t); } catch { }
-                if (o is NXObject nx)
+                try
                 {
-                    curves.Add(nx);
-                    string len = "";
-                    if (nx is Edge ee) { try { len = $" 长 {ee.GetLength():0.###}"; } catch { } }
-                    log($"    边 {curves.Count}: {nx.GetType().Name} #{nx.Tag}{len}");
+                    op.DeleteAttributeByTypeAndTitle(NXOpen.NXObject.AttributeType.String,
+                        "TRT_TRAJ_" + i.ToString(CultureInfo.InvariantCulture));
                 }
-                else
-                {
-                    log($"  [警告] 轨迹边 tag={Convert.ToInt32(t)} 没解析出对象");
-                }
+                catch { }
             }
-            if (curves.Count == 0)
+            op.SetAttribute("TRT_TRAJ_COUNT", paths.Count);
+            for (int i = 0; i < paths.Count; i++)
+                op.SetAttribute("TRT_TRAJ_" + i.ToString(CultureInfo.InvariantCulture), paths[i]);
+            op.SetAttribute("TRT_TRAJ_INFO", info);
+#pragma warning restore CS0618
+
+            int readCount = -1;
+            try { readCount = op.GetIntegerAttribute("TRT_TRAJ_COUNT"); } catch { }
+            if (readCount != paths.Count)
             {
-                log("  [警告] 轨迹边：没有可用的边/曲线");
-                return null;
+                log($"  [失败] 轨迹属性回读不一致: 写入 {paths.Count} 段，读到 {readCount} 段");
+                return false;
             }
-
-            // 过第一条边起点、法向 +Z 的边界平面（与平面铣的等价平面一致）
-            var pick = new Point3d(0, 0, 0);
-            if (curves[0] is Edge e0)
-                e0.GetVertices(out pick, out _);
-
-            builder = setup.CAMGroupCollection.CreateMillBoundaryGeomBuilder(fg);
-            Boundary pb = builder.PartBoundary;
-            BoundarySetList list = pb.BoundaryList;
-            BoundarySet? bs = list.Length > 0 ? list.FindItem(0) : null;
-            if (bs == null)
-            {
-                bs = pb.CreateBoundarySet();
-                list.Append(bs);
-            }
-
-            Plane bPlane = work.Planes.CreatePlane(
-                pick, new Vector3d(0, 0, 1), SmartObject.UpdateOption.AfterModeling);
-            bs.Plane = bPlane;
-            bs.BoundaryType = BoundarySet.BoundaryTypes.Open;
-            bs.PlaneType = BoundarySet.PlaneTypes.UserDefined;
-            bs.ToolSide = BoundarySet.ToolSideTypes.InsideOrLeft;
-            bs.ToolPosition = BoundarySet.ToolPositionTypes.Contact;
-
-            Matrix3x3 viewMatrix = work.ModelingViews.WorkView.Matrix;
-            bs.AppendCurves(curves.ToArray(), pick, viewMatrix);
-
-            int members = bs.BoundaryMemberList.Length;
-            log($"  [轨迹] AppendCurves: {curves.Count} 条边 → BoundaryMemberList {members} 段");
-            if (members == 0)
-            {
-                log("  [警告] 轨迹边写入后 BoundaryMemberList 仍为 0");
-                return null;
-            }
-
-            NXObject committed = builder.Commit();
-            if (committed is FeatureGeometry fgAfter)
-            {
-                fg = fgAfter;
-                group = fgAfter;
-            }
-            builder.Destroy();
-            builder = null;
-
-            // 读回确认：重新开 builder，数边界集 / 成员
-            builder = setup.CAMGroupCollection.CreateMillBoundaryGeomBuilder(fg);
-            Boundary rb = builder.PartBoundary;
-            int setCount = rb.BoundaryList.Length;
-            int memberCount = 0;
-            for (int i = 0; i < setCount; i++)
-                memberCount += rb.BoundaryList.FindItem(i).BoundaryMemberList.Length;
-            log($"  [轨迹] MILL_BND 读回: {setCount} 个边界集 / {memberCount} 段");
-            if (memberCount == 0)
-            {
-                log("  [警告] MILL_BND 读回没有边界成员");
-                return null;
-            }
-
-            log($"  [轨迹] 轨迹边已写入几何组: {group.Name}（开放 / 内侧 / 接触 / 用户定义平面 z={pick.Z:0.###}）");
-            return group;
+            string first = "";
+            try { first = op.GetStringAttribute("TRT_TRAJ_0") ?? ""; } catch { }
+            log($"  [轨迹] 工序属性快照已写入: TRT_TRAJ_COUNT={readCount} 段 / {totalPoints} 点"
+                + $"；TRT_TRAJ_0 长度={first.Length} 字符；INFO={info}");
+            return true;
         }
         catch (Exception ex)
         {
             Exception actual = ex.InnerException ?? ex;
-            log($"  [警告] 建轨迹 MILL_BND 几何组失败: {actual.GetType().Name}: {actual.Message}");
-            return null;
-        }
-        finally
-        {
-            if (builder != null)
-            {
-                try { builder.Destroy(); } catch { }
-            }
+            log($"  [失败] 写轨迹属性快照失败: {actual.GetType().Name}: {actual.Message}");
+            return false;
         }
     }
 
