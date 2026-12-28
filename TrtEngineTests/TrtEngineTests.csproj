@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    TrtEngine 无 NX 单测（控制台自测，不依赖 NuGet/NX）。
+    运行：在 TRT1 根目录执行 dotnet run，项目指向 TrtEngineTests\TrtEngineTests.csproj。
+  -->
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <Platforms>x64</Platforms>
+    <PlatformTarget>x64</PlatformTarget>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <RootNamespace>TrtEngineTests</RootNamespace>
+    <AssemblyName>TrtEngineTests</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\TrtEngine\TrtEngine.csproj" />
+  </ItemGroup>
+
+</Project>
