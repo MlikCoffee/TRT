@@ -527,8 +527,9 @@ internal static class OpCreate
     /// B 新工序（MILL_USER）自己的参数 → 工序属性；Generate 时 udop() 读。
     ///   · 试验 DLL 现有：TRT_LEN / TRT_STEP / TRT_PASSES
     ///   · 新增切削层：TRT_Z_MODE / TRT_Z_VALUES（绝对）/ TRT_Z0 / TRT_ZSTEP / TRT_ZCOUNT（增量）
-    ///   · v1.5（契约）：TRT_PLAN_VERSION=2（Integer，新工序一律 v2）+ 进退刀参数 / 进给（Real，0=沿用 NX）；
-    ///     老工序没有 TRT_PLAN_VERSION → UDOP 按 v1 处理（本方法只负责新工序）。
+    ///   · v1.5（契约）：TRT_PLAN_VERSION=2（Integer）+ 旧进退刀参数 / 进给（Real，0=沿用 NX）；
+    ///   · v3（非切削移动-v3 契约）：TRT_PLAN_VERSION=3 + TRT_ENGAGE_* / TRT_RETRACT_*（类型中文 / 单位 TOOL_PERCENT|MM / 数值 double）；
+    ///     旧 v2 属性继续用旧字段默认值写，保持 v2 兼容；老工序没有 TRT_PLAN_VERSION → UDOP 按 v1 处理（本方法只负责新工序）。
     /// </summary>
     private static void WriteMillUserAttributes(NXOpen.CAM.Operation op, ToolpathSettings st, Action<string> log)
     {
@@ -543,9 +544,21 @@ internal static class OpCreate
             string closedEntry = string.IsNullOrWhiteSpace(st.ClosedEntry) ? "螺旋" : st.ClosedEntry.Trim();
             string openEntry = string.IsNullOrWhiteSpace(st.OpenEntry) ? "圆弧" : st.OpenEntry.Trim();
 
+            // v3（NX 风格进退刀，契约 §4）：显示值兜底 + 单位统一成属性值 TOOL_PERCENT / MM
+            string engageClosed = string.IsNullOrWhiteSpace(st.EngageClosed) ? "螺旋" : st.EngageClosed.Trim();
+            string engageOpen = string.IsNullOrWhiteSpace(st.EngageOpen) ? "圆弧" : st.EngageOpen.Trim();
+            string engageHeightFrom = string.IsNullOrWhiteSpace(st.EngageHeightFrom) ? "前一层" : st.EngageHeightFrom.Trim();
+            string retractType = string.IsNullOrWhiteSpace(st.RetractType) ? "与进刀相同" : st.RetractType.Trim();
+            string retractFinalType = string.IsNullOrWhiteSpace(st.RetractFinalType) ? "与退刀相同" : st.RetractFinalType.Trim();
+            string helixDiameterUnit = UnitToAttr(st.EngageHelixDiameterUnit, "TOOL_PERCENT");
+            string engageArcRadiusUnit = UnitToAttr(st.EngageArcRadiusUnit, "TOOL_PERCENT");
+            string engageLeadLengthUnit = UnitToAttr(st.EngageLeadLengthUnit, "MM");
+            string retractLengthUnit = UnitToAttr(st.RetractLengthUnit, "MM");
+            string retractArcRadiusUnit = UnitToAttr(st.RetractArcRadiusUnit, "TOOL_PERCENT");
+
 #pragma warning disable CS0618   // 旧 SetAttribute / GetRealAttribute 是测通的那套属性接口；UDOP 用同名读取
-            // v1.5 契约：TRT_PLAN_VERSION 为 Integer，字面量 2 走 SetAttribute(string, int) 重载
-            op.SetAttribute("TRT_PLAN_VERSION", 2);
+            // v3 契约：TRT_PLAN_VERSION 为 Integer，字面量 3 走 SetAttribute(string, int) 重载
+            op.SetAttribute("TRT_PLAN_VERSION", 3);
             op.SetAttribute("TRT_PROCESS", process);
             op.SetAttribute("TRT_LEN", 20.0);
             op.SetAttribute("TRT_STEP", (double)st.Stepover);
@@ -559,7 +572,7 @@ internal static class OpCreate
             op.SetAttribute("TRT_STEPOVER_TYPE", stepType);
             op.SetAttribute("TRT_CLOSED_ENTRY", closedEntry);
             op.SetAttribute("TRT_OPEN_ENTRY", openEntry);
-            // v1.5 进退刀参数与进给（全部 Real/double；进给 0 = 沿用 NX 工序进给）
+            // v1.5 旧进退刀参数与进给（全部 Real/double；进给 0 = 沿用 NX 工序进给；v2 兼容，继续写）
             op.SetAttribute("TRT_SAFE_CLEARANCE", (double)st.SafeClearance);
             op.SetAttribute("TRT_HELIX_RADIUS", (double)st.HelixRadius);
             op.SetAttribute("TRT_HELIX_PITCH", (double)st.HelixPitch);
@@ -569,22 +582,64 @@ internal static class OpCreate
             op.SetAttribute("TRT_CUT_FEED", (double)st.FeedRate);
             op.SetAttribute("TRT_PLUNGE_FEED", (double)st.PlungeFeed);
             op.SetAttribute("TRT_LEAD_FEED", (double)st.LeadFeed);
+            // v3 NX 风格进退刀（契约 §4：类型字符串写中文选项文本，单位写 TOOL_PERCENT / MM，数值 double）
+            op.SetAttribute("TRT_ENGAGE_CLOSED", engageClosed);
+            op.SetAttribute("TRT_ENGAGE_OPEN", engageOpen);
+            op.SetAttribute("TRT_ENGAGE_HELIX_DIAMETER", (double)st.EngageHelixDiameter);
+            op.SetAttribute("TRT_ENGAGE_HELIX_DIAMETER_UNIT", helixDiameterUnit);
+            op.SetAttribute("TRT_ENGAGE_RAMP_ANGLE", (double)st.EngageRampAngle);
+            op.SetAttribute("TRT_ENGAGE_HEIGHT", (double)st.EngageHeight);
+            op.SetAttribute("TRT_ENGAGE_HEIGHT_FROM", engageHeightFrom);
+            op.SetAttribute("TRT_ENGAGE_ARC_RADIUS", (double)st.EngageArcRadius);
+            op.SetAttribute("TRT_ENGAGE_ARC_RADIUS_UNIT", engageArcRadiusUnit);
+            op.SetAttribute("TRT_ENGAGE_ARC_ANGLE", (double)st.EngageArcAngle);
+            op.SetAttribute("TRT_ENGAGE_LEAD_LENGTH", (double)st.EngageLeadLength);
+            op.SetAttribute("TRT_ENGAGE_LEAD_LENGTH_UNIT", engageLeadLengthUnit);
+            op.SetAttribute("TRT_RETRACT_TYPE", retractType);
+            op.SetAttribute("TRT_RETRACT_FINAL_TYPE", retractFinalType);
+            op.SetAttribute("TRT_RETRACT_LENGTH", (double)st.RetractLength);
+            op.SetAttribute("TRT_RETRACT_LENGTH_UNIT", retractLengthUnit);
+            op.SetAttribute("TRT_RETRACT_ARC_RADIUS", (double)st.RetractArcRadius);
+            op.SetAttribute("TRT_RETRACT_ARC_RADIUS_UNIT", retractArcRadiusUnit);
+            op.SetAttribute("TRT_RETRACT_ARC_ANGLE", (double)st.RetractArcAngle);
 #pragma warning restore CS0618
 
             string zDesc = zMode == "INC"
                 ? $"INC 起始Z={st.Z0} 每层={st.ZStep} 层数={st.ZCount}"
                 : $"ABS Z=[{zValues}]";
-            log($"  UDOP 参数已写工序属性: TRT_PLAN_VERSION=2 TRT_PROCESS={process} TRT_PATTERN={pattern} TRT_STEPOVER_TYPE={stepType}"
+            log($"  UDOP 参数已写工序属性: TRT_PLAN_VERSION=3 TRT_PROCESS={process} TRT_PATTERN={pattern} TRT_STEPOVER_TYPE={stepType}"
                 + $" TRT_CLOSED_ENTRY={closedEntry} TRT_OPEN_ENTRY={openEntry} TRT_LEN=20 TRT_STEP={st.Stepover} TRT_PASSES=1；{zDesc}");
-            log($"  UDOP v1.5 进退刀参数: TRT_SAFE_CLEARANCE={st.SafeClearance} TRT_HELIX_RADIUS={st.HelixRadius} TRT_HELIX_PITCH={st.HelixPitch}"
+            log($"  UDOP v1.5 旧进退刀参数（继续写，v2 兼容）: TRT_SAFE_CLEARANCE={st.SafeClearance} TRT_HELIX_RADIUS={st.HelixRadius} TRT_HELIX_PITCH={st.HelixPitch}"
                 + $" TRT_RAMP_ANGLE={st.RampAngleDeg} TRT_ARC_RADIUS={st.ArcRadius} TRT_LEAD_IN_LENGTH={st.LeadInLength}"
                 + $" TRT_CUT_FEED={st.FeedRate} TRT_PLUNGE_FEED={st.PlungeFeed}(0=沿用NX) TRT_LEAD_FEED={st.LeadFeed}(0=沿用NX)");
+            log($"  UDOP v3 进退刀参数（NX 风格）: TRT_ENGAGE_CLOSED={engageClosed} TRT_ENGAGE_OPEN={engageOpen}"
+                + $" TRT_ENGAGE_HELIX_DIAMETER={st.EngageHelixDiameter}({helixDiameterUnit}) TRT_ENGAGE_RAMP_ANGLE={st.EngageRampAngle}"
+                + $" TRT_ENGAGE_HEIGHT={st.EngageHeight} TRT_ENGAGE_HEIGHT_FROM={engageHeightFrom}"
+                + $" TRT_ENGAGE_ARC_RADIUS={st.EngageArcRadius}({engageArcRadiusUnit}) TRT_ENGAGE_ARC_ANGLE={st.EngageArcAngle}"
+                + $" TRT_ENGAGE_LEAD_LENGTH={st.EngageLeadLength}({engageLeadLengthUnit})");
+            log($"  UDOP v3 退刀参数: TRT_RETRACT_TYPE={retractType} TRT_RETRACT_FINAL_TYPE={retractFinalType}"
+                + $" TRT_RETRACT_LENGTH={st.RetractLength}({retractLengthUnit})"
+                + $" TRT_RETRACT_ARC_RADIUS={st.RetractArcRadius}({retractArcRadiusUnit}) TRT_RETRACT_ARC_ANGLE={st.RetractArcAngle}");
         }
         catch (Exception ex)
         {
             Exception actual = ex.InnerException ?? ex;
             log($"  [警告] 写 UDOP 工序属性失败: {actual.GetType().Name}: {actual.Message}");
         }
+    }
+
+    /// <summary>
+    /// 单位值统一成契约 §4 的属性值："TOOL_PERCENT" / "MM"。
+    /// 兼容 ToolpathSettings 默认值（TOOL_PERCENT / MM）与界面显示值（刀具% / mm）；空/不识别用 fallback。
+    /// </summary>
+    private static string UnitToAttr(string? unit, string fallback)
+    {
+        string s = (unit ?? "").Trim();
+        if (s.Length == 0) return fallback;
+        if (s.Equals("MM", StringComparison.OrdinalIgnoreCase) || s == "mm" || s == "毫米") return "MM";
+        if (s.Equals("TOOL_PERCENT", StringComparison.OrdinalIgnoreCase) || s.Equals("ToolPercent", StringComparison.OrdinalIgnoreCase)
+            || s == "刀具%" || s == "%") return "TOOL_PERCENT";
+        return fallback;
     }
 
     /// <summary>

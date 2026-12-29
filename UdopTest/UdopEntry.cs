@@ -19,10 +19,12 @@ namespace TrtUdopTest
     ///   UserParams：占位提示（参数在 TRT 主窗口设置）；
     ///   Generate：读工序属性（轨迹快照 / 加工类型 / 切削层）→ TrtEngine.Plan → UF Path 写入。
     ///
-    /// 版本（见 TRT/v1.5属性契约.md）：
+    /// 版本（见 TRT/v1.5属性契约.md、TRT/非切削移动-v3契约.md）：
     ///   · TRT_PLAN_VERSION 缺失/&lt;=0 视为 1；1 = v1 兼容（SchemaVersion=1、EntryKind=None、feeds=null、
     ///     SafeClearance=0、AllowDirectLinkAcrossLayers=true，行为与生产 v1 一致）；
     ///   · 2 = v1.5 安全模式（SchemaVersion=2、安全抬刀/进退刀/逐运动进给、AllowDirectLinkAcrossLayers=false）；
+    ///   · 3 = v3 NX 风格进退刀（SchemaVersion=3、读 TRT_ENGAGE_* / TRT_RETRACT_* 新属性填 Engage/Retract、
+    ///     AllowDirectLinkAcrossLayers=false；v1.5 旧进退刀字段/参数不生效，仅保留旧 SafeClearance/进给）；
     ///   · 其他值：适配错误、日志明确、输出空刀轨。
     ///
     /// 通用约束：
@@ -38,6 +40,10 @@ namespace TrtUdopTest
     ///   TRT_TRAJ_COUNT / TRT_TRAJ_i / TRT_TRAJ_INFO
     ///   v1.5：TRT_PLAN_VERSION / TRT_SAFE_CLEARANCE / TRT_HELIX_RADIUS / TRT_HELIX_PITCH /
     ///         TRT_RAMP_ANGLE / TRT_ARC_RADIUS / TRT_LEAD_IN_LENGTH / TRT_CUT_FEED / TRT_PLUNGE_FEED / TRT_LEAD_FEED
+    ///   v3：TRT_ENGAGE_CLOSED / TRT_ENGAGE_OPEN / TRT_ENGAGE_HELIX_DIAMETER(_UNIT) / TRT_ENGAGE_RAMP_ANGLE /
+    ///       TRT_ENGAGE_HEIGHT / TRT_ENGAGE_HEIGHT_FROM / TRT_ENGAGE_ARC_RADIUS(_UNIT) / TRT_ENGAGE_ARC_ANGLE /
+    ///       TRT_ENGAGE_LEAD_LENGTH(_UNIT) / TRT_RETRACT_TYPE / TRT_RETRACT_FINAL_TYPE / TRT_RETRACT_LENGTH(_UNIT) /
+    ///       TRT_RETRACT_ARC_RADIUS(_UNIT) / TRT_RETRACT_ARC_ANGLE（另用旧 TRT_SAFE_CLEARANCE / TRT_CUT_FEED / TRT_PLUNGE_FEED / TRT_LEAD_FEED）
     /// </summary>
     public class UdopEntry
     {
@@ -94,7 +100,7 @@ namespace TrtUdopTest
                 {
                     ui.NXMessageBox.Show("TRT UDOP",
                         NXMessageBox.DialogType.Information,
-                        "TRT v1/v1.5 的参数在 TRT 主窗口设置（工序: " + operName + "）。\n本入口仅作占位。");
+                        "TRT v1/v1.5/v3 的参数在 TRT 主窗口设置（工序: " + operName + "）。\n本入口仅作占位。");
                 }
                 catch { }
                 return 0;
@@ -144,14 +150,14 @@ namespace TrtUdopTest
                 return;
             }
 
-            // 版本契约：缺失/<=0 → 1（v1 兼容）；1 → 现有 v1 行为；2 → v1.5 安全模式；其他值报错并输出空刀轨。
+            // 版本契约：缺失/<=0 → 1（v1 兼容）；1 → v1 行为；2 → v1.5 安全模式；3 → v3 NX 风格进退刀；其他值报错并输出空刀轨。
             int planVersion = GetInt(op, "TRT_PLAN_VERSION", 1);
             if (planVersion <= 0) planVersion = 1;
             string tag = VerTag(planVersion);
-            if (planVersion != 1 && planVersion != 2)
+            if (planVersion != 1 && planVersion != 2 && planVersion != 3)
             {
                 LogBoth(logPath, "[TRT][错误] 不支持的 TRT_PLAN_VERSION=" + planVersion.ToString(CultureInfo.InvariantCulture)
-                    + "（只支持 1=v1 旧版兼容 / 2=v1.5 安全模式；缺失或 <=0 视为 1）；输出空刀轨。");
+                    + "（只支持 1=v1 旧版兼容 / 2=v1.5 安全模式 / 3=v3 NX 风格进退刀；缺失或 <=0 视为 1）；输出空刀轨。");
                 WriteEmptyPath(ufs, pathPtr, logPath, planVersion);
                 return;
             }
@@ -178,6 +184,8 @@ namespace TrtUdopTest
             double? cutFeed = null;
             double? plungeFeed = null;
             double? leadFeed = null;
+            EngageSpec v3Engage = null;
+            RetractSpec v3Retract = null;
 
             if (planVersion == 2)
             {
@@ -218,6 +226,182 @@ namespace TrtUdopTest
                     + "；参数：SafeClearance=" + F(safeClearance) + "，HelixRadius=" + F(helixRadius) + "，HelixPitch=" + F(helixPitch)
                     + "，RampAngle=" + F(rampAngle) + "，ArcRadius=" + F(arcRadius) + "，LeadInLength=" + F(leadInLength)
                     + "；进给：CutFeed=" + FeedText(cutFeed) + "，PlungeFeed=" + FeedText(plungeFeed) + "，LeadFeed=" + FeedText(leadFeed)
+                    + "（null=沿用 NX 工序进给）。");
+            }
+            else if (planVersion == 3)
+            {
+                // v3（NX 风格进退刀）：安全高度/进给沿用旧属性；进退刀读 TRT_ENGAGE_* / TRT_RETRACT_* 新属性（缺失用契约默认值）。
+                safeClearance = GetReal(op, "TRT_SAFE_CLEARANCE", 10.0);
+                double cutRaw = GetReal(op, "TRT_CUT_FEED", 0.0);
+                double plungeRaw = GetReal(op, "TRT_PLUNGE_FEED", 0.0);
+                double leadRaw = GetReal(op, "TRT_LEAD_FEED", 0.0);
+                cutFeed = cutRaw > 0.0 ? (double?)cutRaw : null;
+                plungeFeed = plungeRaw > 0.0 ? (double?)plungeRaw : null;
+                leadFeed = leadRaw > 0.0 ? (double?)leadRaw : null;
+
+                string engageClosedRaw = GetString(op, "TRT_ENGAGE_CLOSED", "螺旋");
+                string engageOpenRaw = GetString(op, "TRT_ENGAGE_OPEN", "圆弧");
+                string heightFromRaw = GetString(op, "TRT_ENGAGE_HEIGHT_FROM", "前一层");
+                string retractTypeRaw = GetString(op, "TRT_RETRACT_TYPE", "与进刀相同");
+                string retractFinalRaw = GetString(op, "TRT_RETRACT_FINAL_TYPE", "与退刀相同");
+                string helixDiameterUnitRaw = GetString(op, "TRT_ENGAGE_HELIX_DIAMETER_UNIT", "TOOL_PERCENT");
+                string arcRadiusUnitRaw = GetString(op, "TRT_ENGAGE_ARC_RADIUS_UNIT", "TOOL_PERCENT");
+                string leadLengthUnitRaw = GetString(op, "TRT_ENGAGE_LEAD_LENGTH_UNIT", "MM");
+                string retractLengthUnitRaw = GetString(op, "TRT_RETRACT_LENGTH_UNIT", "MM");
+                string retractArcRadiusUnitRaw = GetString(op, "TRT_RETRACT_ARC_RADIUS_UNIT", "TOOL_PERCENT");
+
+                double helixDiameter = GetReal(op, "TRT_ENGAGE_HELIX_DIAMETER", 90.0);
+                double rampAngleDeg = GetReal(op, "TRT_ENGAGE_RAMP_ANGLE", 15.0);
+                double engageHeight = GetReal(op, "TRT_ENGAGE_HEIGHT", 3.0);
+                double engageArcRadius = GetReal(op, "TRT_ENGAGE_ARC_RADIUS", 50.0);
+                double engageArcAngleDeg = GetReal(op, "TRT_ENGAGE_ARC_ANGLE", 90.0);
+                double engageLeadLength = GetReal(op, "TRT_ENGAGE_LEAD_LENGTH", 5.0);
+                double retractLength = GetReal(op, "TRT_RETRACT_LENGTH", 5.0);
+                double retractArcRadius = GetReal(op, "TRT_RETRACT_ARC_RADIUS", 50.0);
+                double retractArcAngleDeg = GetReal(op, "TRT_RETRACT_ARC_ANGLE", 90.0);
+
+                EngageKind v3ClosedKind;
+                EngageKind v3OpenKind;
+                HeightFromKind v3HeightFrom;
+                RetractKind v3RetractKind;
+                FinalRetractKind v3FinalRetractKind;
+                ValueUnit helixDiameterUnit;
+                ValueUnit arcRadiusUnit;
+                ValueUnit leadLengthUnit;
+                ValueUnit retractLengthUnit;
+                ValueUnit retractArcRadiusUnit;
+
+                // 类型/单位字符串严格按契约 §5 映射（中英兼容；未知值不静默降级，明确报错并输出空刀轨）。
+                if (!TryMapEngageClosed(engageClosedRaw, out v3ClosedKind))
+                {
+                    LogBoth(logPath, tag + "[错误] TRT_ENGAGE_CLOSED='" + engageClosedRaw
+                        + "' 无法映射（仅支持 与开放区域相同/SameAsOpen、螺旋/Helix、沿形状斜进刀/斜进刀/RampOnShape/Ramp、插削/Plunge、无/None；缺失→螺旋）；输出空刀轨。");
+                    WriteEmptyPath(ufs, pathPtr, logPath, planVersion);
+                    return;
+                }
+                if (!TryMapEngageOpen(engageOpenRaw, out v3OpenKind))
+                {
+                    LogBoth(logPath, tag + "[错误] TRT_ENGAGE_OPEN='" + engageOpenRaw
+                        + "' 无法映射（仅支持 与封闭区域相同/SameAsClosed、线性/Linear、线性-相对于切削/LinearRelativeToCut/LinearRelative、圆弧/Arc、无/None；缺失→圆弧）；输出空刀轨。");
+                    WriteEmptyPath(ufs, pathPtr, logPath, planVersion);
+                    return;
+                }
+                if (!TryMapHeightFrom(heightFromRaw, out v3HeightFrom))
+                {
+                    LogBoth(logPath, tag + "[错误] TRT_ENGAGE_HEIGHT_FROM='" + heightFromRaw
+                        + "' 无法映射（仅支持 当前层/Current/CURRENT、前一层/Previous/PREVIOUS；缺失→前一层）；输出空刀轨。");
+                    WriteEmptyPath(ufs, pathPtr, logPath, planVersion);
+                    return;
+                }
+                if (!TryMapRetractKind(retractTypeRaw, out v3RetractKind))
+                {
+                    LogBoth(logPath, tag + "[错误] TRT_RETRACT_TYPE='" + retractTypeRaw
+                        + "' 无法映射（仅支持 与进刀相同/SameAsEngage、线性/Linear、圆弧/Arc、抬刀/Lift；缺失→与进刀相同）；输出空刀轨。");
+                    WriteEmptyPath(ufs, pathPtr, logPath, planVersion);
+                    return;
+                }
+                if (!TryMapFinalRetractKind(retractFinalRaw, out v3FinalRetractKind))
+                {
+                    LogBoth(logPath, tag + "[错误] TRT_RETRACT_FINAL_TYPE='" + retractFinalRaw
+                        + "' 无法映射（仅支持 与退刀相同/SameAsRetract、抬刀/Lift；缺失→与退刀相同）；输出空刀轨。");
+                    WriteEmptyPath(ufs, pathPtr, logPath, planVersion);
+                    return;
+                }
+                if (!TryMapValueUnit(helixDiameterUnitRaw, ValueUnit.ToolPercent, out helixDiameterUnit))
+                {
+                    LogBoth(logPath, tag + "[错误] TRT_ENGAGE_HELIX_DIAMETER_UNIT='" + helixDiameterUnitRaw
+                        + "' 无法映射（仅支持 MM/mm/毫米、TOOL_PERCENT/刀具%/%/ToolPercent；缺失→TOOL_PERCENT）；输出空刀轨。");
+                    WriteEmptyPath(ufs, pathPtr, logPath, planVersion);
+                    return;
+                }
+                if (!TryMapValueUnit(arcRadiusUnitRaw, ValueUnit.ToolPercent, out arcRadiusUnit))
+                {
+                    LogBoth(logPath, tag + "[错误] TRT_ENGAGE_ARC_RADIUS_UNIT='" + arcRadiusUnitRaw
+                        + "' 无法映射（仅支持 MM/mm/毫米、TOOL_PERCENT/刀具%/%/ToolPercent；缺失→TOOL_PERCENT）；输出空刀轨。");
+                    WriteEmptyPath(ufs, pathPtr, logPath, planVersion);
+                    return;
+                }
+                if (!TryMapValueUnit(leadLengthUnitRaw, ValueUnit.Millimeter, out leadLengthUnit))
+                {
+                    LogBoth(logPath, tag + "[错误] TRT_ENGAGE_LEAD_LENGTH_UNIT='" + leadLengthUnitRaw
+                        + "' 无法映射（仅支持 MM/mm/毫米、TOOL_PERCENT/刀具%/%/ToolPercent；缺失→MM）；输出空刀轨。");
+                    WriteEmptyPath(ufs, pathPtr, logPath, planVersion);
+                    return;
+                }
+                if (!TryMapValueUnit(retractLengthUnitRaw, ValueUnit.Millimeter, out retractLengthUnit))
+                {
+                    LogBoth(logPath, tag + "[错误] TRT_RETRACT_LENGTH_UNIT='" + retractLengthUnitRaw
+                        + "' 无法映射（仅支持 MM/mm/毫米、TOOL_PERCENT/刀具%/%/ToolPercent；缺失→MM）；输出空刀轨。");
+                    WriteEmptyPath(ufs, pathPtr, logPath, planVersion);
+                    return;
+                }
+                if (!TryMapValueUnit(retractArcRadiusUnitRaw, ValueUnit.ToolPercent, out retractArcRadiusUnit))
+                {
+                    LogBoth(logPath, tag + "[错误] TRT_RETRACT_ARC_RADIUS_UNIT='" + retractArcRadiusUnitRaw
+                        + "' 无法映射（仅支持 MM/mm/毫米、TOOL_PERCENT/刀具%/%/ToolPercent；缺失→TOOL_PERCENT）；输出空刀轨。");
+                    WriteEmptyPath(ufs, pathPtr, logPath, planVersion);
+                    return;
+                }
+
+                if (!IsFinite(safeClearance) || !IsFinite(cutRaw) || !IsFinite(plungeRaw) || !IsFinite(leadRaw)
+                    || !IsFinite(helixDiameter) || !IsFinite(rampAngleDeg) || !IsFinite(engageHeight)
+                    || !IsFinite(engageArcRadius) || !IsFinite(engageArcAngleDeg) || !IsFinite(engageLeadLength)
+                    || !IsFinite(retractLength) || !IsFinite(retractArcRadius) || !IsFinite(retractArcAngleDeg))
+                {
+                    LogBoth(logPath, tag + "[错误] v3 数值属性含 NaN/Infinity：SafeClearance=" + F(safeClearance)
+                        + "，CutFeed=" + F(cutRaw) + "，PlungeFeed=" + F(plungeRaw) + "，LeadFeed=" + F(leadRaw)
+                        + "，HelixDiameter=" + F(helixDiameter) + "，RampAngle=" + F(rampAngleDeg) + "，Height=" + F(engageHeight)
+                        + "，ArcRadius=" + F(engageArcRadius) + "，ArcAngle=" + F(engageArcAngleDeg) + "，LeadLength=" + F(engageLeadLength)
+                        + "，RetractLength=" + F(retractLength) + "，RetractArcRadius=" + F(retractArcRadius)
+                        + "，RetractArcAngle=" + F(retractArcAngleDeg) + "；输出空刀轨。");
+                    WriteEmptyPath(ufs, pathPtr, logPath, planVersion);
+                    return;
+                }
+
+                v3Engage = new EngageSpec
+                {
+                    Closed = v3ClosedKind,
+                    Open = v3OpenKind,
+                    HelixDiameter = helixDiameter,
+                    HelixDiameterUnit = helixDiameterUnit,
+                    RampAngleDeg = rampAngleDeg,
+                    Height = engageHeight,
+                    HeightFrom = v3HeightFrom,
+                    ArcRadius = engageArcRadius,
+                    ArcRadiusUnit = arcRadiusUnit,
+                    ArcAngleDeg = engageArcAngleDeg,
+                    LeadLength = engageLeadLength,
+                    LeadLengthUnit = leadLengthUnit
+                };
+                v3Retract = new RetractSpec
+                {
+                    Type = v3RetractKind,
+                    FinalType = v3FinalRetractKind,
+                    Length = retractLength,
+                    LengthUnit = retractLengthUnit,
+                    ArcRadius = retractArcRadius,
+                    ArcRadiusUnit = retractArcRadiusUnit,
+                    ArcAngleDeg = retractArcAngleDeg
+                };
+
+                LogBoth(logPath, tag + " 工序=" + operName + "；PlanVersion=" + planVersion.ToString(CultureInfo.InvariantCulture)
+                    + "（v3 NX 风格进退刀，SchemaVersion=3，AllowDirectLinkAcrossLayers=false）；Process=" + processText + "，Pattern=" + patternText
+                    + "，Z_MODE=" + zMode + "，Z_VALUES=[" + zValuesRaw + "]，Z0=" + F(z0)
+                    + "，ZSTEP=" + F(zStep) + "，ZCOUNT=" + zCount + "。");
+                LogBoth(logPath, tag + " v3 Engage：TRT_ENGAGE_CLOSED='" + engageClosedRaw + "'→" + v3ClosedKind
+                    + "，TRT_ENGAGE_OPEN='" + engageOpenRaw + "'→" + v3OpenKind
+                    + "，HelixDiameter=" + F(helixDiameter) + "/" + UnitText(helixDiameterUnit)
+                    + "，RampAngle=" + F(rampAngleDeg) + "°，Height=" + F(engageHeight) + "mm"
+                    + "，HeightFrom='" + heightFromRaw + "'→" + v3HeightFrom
+                    + "，ArcRadius=" + F(engageArcRadius) + "/" + UnitText(arcRadiusUnit)
+                    + "，ArcAngle=" + F(engageArcAngleDeg) + "°，LeadLength=" + F(engageLeadLength) + "/" + UnitText(leadLengthUnit) + "。");
+                LogBoth(logPath, tag + " v3 Retract：TRT_RETRACT_TYPE='" + retractTypeRaw + "'→" + v3RetractKind
+                    + "，TRT_RETRACT_FINAL_TYPE='" + retractFinalRaw + "'→" + v3FinalRetractKind
+                    + "，Length=" + F(retractLength) + "/" + UnitText(retractLengthUnit)
+                    + "，ArcRadius=" + F(retractArcRadius) + "/" + UnitText(retractArcRadiusUnit)
+                    + "，ArcAngle=" + F(retractArcAngleDeg) + "°。");
+                LogBoth(logPath, tag + " v3 进给/安全：SafeClearance=" + F(safeClearance)
+                    + "，CutFeed=" + FeedText(cutFeed) + "，PlungeFeed=" + FeedText(plungeFeed) + "，LeadFeed=" + FeedText(leadFeed)
                     + "（null=沿用 NX 工序进给）。");
             }
             else
@@ -287,6 +471,32 @@ namespace TrtUdopTest
             if (string.IsNullOrEmpty(adapterError))
             {
                 string stepType = GetString(op, "TRT_STEPOVER_TYPE", "恒定");
+                var machiningParams = new MachiningParams
+                {
+                    Pattern = MapPattern(patternText),
+                    StepoverMode = stepType.IndexOf("百分比", StringComparison.Ordinal) >= 0
+                        ? StepoverMode.ToolPercent
+                        : StepoverMode.Constant,
+                    Stepover = GetReal(op, "TRT_STEP", 0.0),
+                    ClosedEntry = closedKind,
+                    OpenEntry = openKind,
+                    CutFeed = cutFeed,
+                    PlungeFeed = plungeFeed,
+                    LeadFeed = leadFeed,
+                    SafeClearance = safeClearance,
+                    HelixRadius = helixRadius,
+                    HelixPitch = helixPitch,
+                    RampAngleDeg = rampAngle,
+                    ArcRadius = arcRadius,
+                    LeadInLength = leadInLength
+                };
+                if (planVersion == 3)
+                {
+                    // v3：新契约进退刀（v1/v2 不设置，保持 MachiningParams 默认实例，引擎不读）。
+                    machiningParams.Engage = v3Engage;
+                    machiningParams.Retract = v3Retract;
+                }
+
                 var request = new PlanRequest
                 {
                     SchemaVersion = planVersion,
@@ -294,30 +504,12 @@ namespace TrtUdopTest
                     Tool = tool,
                     Curves = curves,
                     Layers = layers,
-                    Params = new MachiningParams
-                    {
-                        Pattern = MapPattern(patternText),
-                        StepoverMode = stepType.IndexOf("百分比", StringComparison.Ordinal) >= 0
-                            ? StepoverMode.ToolPercent
-                            : StepoverMode.Constant,
-                        Stepover = GetReal(op, "TRT_STEP", 0.0),
-                        ClosedEntry = closedKind,
-                        OpenEntry = openKind,
-                        CutFeed = cutFeed,
-                        PlungeFeed = plungeFeed,
-                        LeadFeed = leadFeed,
-                        SafeClearance = safeClearance,
-                        HelixRadius = helixRadius,
-                        HelixPitch = helixPitch,
-                        RampAngleDeg = rampAngle,
-                        ArcRadius = arcRadius,
-                        LeadInLength = leadInLength
-                    },
+                    Params = machiningParams,
                     Options = new PlanOptions
                     {
                         DuplicateToleranceMm = 0.0001,
                         MaxMotions = 2000000,
-                        // v1 行为对齐：允许层间直接连接；v1.5 安全模式必须 false（改为抬刀 + Rapid + 进退刀）。
+                        // v1 行为对齐：允许层间直接连接；v1.5 / v3 必须 false（改为抬刀 + Rapid + 进退刀）。
                         AllowDirectLinkAcrossLayers = planVersion == 1
                     }
                 };
@@ -368,7 +560,8 @@ namespace TrtUdopTest
             bool wrote = WriteMotions(ufs, pathPtr, result, logPath, planVersion);
             if (!wrote) WriteEmptyPath(ufs, pathPtr, logPath, planVersion);
             else LogBoth(logPath, tag + " 完成：规划与 UF Path 写入结束（工序 " + operName
-                + (planVersion == 1 ? "；v1 直接连接，不能上机）。" : "；v1.5 安全模式，仍需 NX 仿真/试切确认）。"));
+                + (planVersion == 1 ? "；v1 直接连接，不能上机）。"
+                    : (planVersion == 3 ? "；v3 NX 风格进退刀，仍需 NX 仿真/试切确认）。" : "；v1.5 安全模式，仍需 NX 仿真/试切确认）。")));
         }
 
         /// <summary>找当前工序对象：先试 NX 给的退出对象，兜底按工序名从集合里找</summary>
@@ -409,7 +602,7 @@ namespace TrtUdopTest
         private static ToolSpec ReadTool(UFSession ufs, CamOperation op, string logPath, int planVersion)
         {
             string tag = VerTag(planVersion);
-            string toolNote = planVersion == 2 ? "（v1.5 仅记录）" : "（v1 仅记录）";
+            string toolNote = planVersion == 1 ? "（v1 仅记录）" : (planVersion == 3 ? "（v3 仅记录）" : "（v1.5 仅记录）");
             var tool = new ToolSpec { Kind = ToolKind.Other, Name = "" };
 
             // batch 下 UF_OPER_ask_ref_cutter 会返回 0，但 op.ParentMachineTool 能正常拿到 Tool。
@@ -541,11 +734,12 @@ namespace TrtUdopTest
             return PatternKind.CurveTrace;
         }
 
-        /// <summary>日志版本前缀：1 → [TRT v1]，2 → [TRT v1.5]，其他（未知版本）→ [TRT]</summary>
+        /// <summary>日志版本前缀：1 → [TRT v1]，2 → [TRT v1.5]，3 → [TRT v3]，其他（未知版本）→ [TRT]</summary>
         private static string VerTag(int planVersion)
         {
             if (planVersion == 2) return "[TRT v1.5]";
             if (planVersion == 1) return "[TRT v1]";
+            if (planVersion == 3) return "[TRT v3]";
             return "[TRT]";
         }
 
@@ -593,6 +787,169 @@ namespace TrtUdopTest
             }
             kind = EntryKind.None;
             return false;
+        }
+
+        /// <summary>v3 封闭进刀映射（空/缺失→Helix；契约 §5：与开放区域相同/螺旋/沿形状斜进刀/插削/无；未知返回 false）</summary>
+        private static bool TryMapEngageClosed(string raw, out EngageKind kind)
+        {
+            string t = (raw ?? "").Trim();
+            if (t.Length == 0 || t == "螺旋" || string.Equals(t, "Helix", StringComparison.OrdinalIgnoreCase))
+            {
+                kind = EngageKind.Helix;
+                return true;
+            }
+            if (t == "与开放区域相同" || string.Equals(t, "SameAsOpen", StringComparison.OrdinalIgnoreCase))
+            {
+                kind = EngageKind.SameAsOpen;
+                return true;
+            }
+            if (t == "沿形状斜进刀" || t == "斜进刀" || string.Equals(t, "RampOnShape", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(t, "Ramp", StringComparison.OrdinalIgnoreCase))
+            {
+                kind = EngageKind.RampOnShape;
+                return true;
+            }
+            if (t == "插削" || string.Equals(t, "Plunge", StringComparison.OrdinalIgnoreCase))
+            {
+                kind = EngageKind.Plunge;
+                return true;
+            }
+            if (t == "无" || string.Equals(t, "None", StringComparison.OrdinalIgnoreCase))
+            {
+                kind = EngageKind.None;
+                return true;
+            }
+            kind = EngageKind.None;
+            return false;
+        }
+
+        /// <summary>v3 开放进刀映射（空/缺失→Arc；契约 §5：与封闭区域相同/线性/线性-相对于切削/圆弧/无；未知返回 false）</summary>
+        private static bool TryMapEngageOpen(string raw, out EngageKind kind)
+        {
+            string t = (raw ?? "").Trim();
+            if (t.Length == 0 || t == "圆弧" || string.Equals(t, "Arc", StringComparison.OrdinalIgnoreCase))
+            {
+                kind = EngageKind.Arc;
+                return true;
+            }
+            if (t == "与封闭区域相同" || string.Equals(t, "SameAsClosed", StringComparison.OrdinalIgnoreCase))
+            {
+                kind = EngageKind.SameAsClosed;
+                return true;
+            }
+            if (t == "线性" || string.Equals(t, "Linear", StringComparison.OrdinalIgnoreCase))
+            {
+                kind = EngageKind.Linear;
+                return true;
+            }
+            if (t == "线性-相对于切削" || string.Equals(t, "LinearRelativeToCut", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(t, "LinearRelative", StringComparison.OrdinalIgnoreCase))
+            {
+                kind = EngageKind.LinearRelativeToCut;
+                return true;
+            }
+            if (t == "无" || string.Equals(t, "None", StringComparison.OrdinalIgnoreCase))
+            {
+                kind = EngageKind.None;
+                return true;
+            }
+            kind = EngageKind.None;
+            return false;
+        }
+
+        /// <summary>v3 退刀类型映射（空/缺失→SameAsEngage；契约 §5：与进刀相同/线性/圆弧/抬刀；未知返回 false）</summary>
+        private static bool TryMapRetractKind(string raw, out RetractKind kind)
+        {
+            string t = (raw ?? "").Trim();
+            if (t.Length == 0 || t == "与进刀相同" || string.Equals(t, "SameAsEngage", StringComparison.OrdinalIgnoreCase))
+            {
+                kind = RetractKind.SameAsEngage;
+                return true;
+            }
+            if (t == "线性" || string.Equals(t, "Linear", StringComparison.OrdinalIgnoreCase))
+            {
+                kind = RetractKind.Linear;
+                return true;
+            }
+            if (t == "圆弧" || string.Equals(t, "Arc", StringComparison.OrdinalIgnoreCase))
+            {
+                kind = RetractKind.Arc;
+                return true;
+            }
+            if (t == "抬刀" || string.Equals(t, "Lift", StringComparison.OrdinalIgnoreCase))
+            {
+                kind = RetractKind.Lift;
+                return true;
+            }
+            kind = RetractKind.SameAsEngage;
+            return false;
+        }
+
+        /// <summary>v3 最终退刀类型映射（空/缺失→SameAsRetract；契约 §5：与退刀相同/抬刀；未知返回 false）</summary>
+        private static bool TryMapFinalRetractKind(string raw, out FinalRetractKind kind)
+        {
+            string t = (raw ?? "").Trim();
+            if (t.Length == 0 || t == "与退刀相同" || string.Equals(t, "SameAsRetract", StringComparison.OrdinalIgnoreCase))
+            {
+                kind = FinalRetractKind.SameAsRetract;
+                return true;
+            }
+            if (t == "抬刀" || string.Equals(t, "Lift", StringComparison.OrdinalIgnoreCase))
+            {
+                kind = FinalRetractKind.Lift;
+                return true;
+            }
+            kind = FinalRetractKind.SameAsRetract;
+            return false;
+        }
+
+        /// <summary>v3 进刀高度起点映射（空/缺失→PreviousLayer；契约 §5：当前层/前一层；未知返回 false）</summary>
+        private static bool TryMapHeightFrom(string raw, out HeightFromKind kind)
+        {
+            string t = (raw ?? "").Trim();
+            if (t.Length == 0 || t == "前一层" || string.Equals(t, "Previous", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(t, "PREVIOUS", StringComparison.OrdinalIgnoreCase))
+            {
+                kind = HeightFromKind.PreviousLayer;
+                return true;
+            }
+            if (t == "当前层" || string.Equals(t, "Current", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(t, "CURRENT", StringComparison.OrdinalIgnoreCase))
+            {
+                kind = HeightFromKind.CurrentLayer;
+                return true;
+            }
+            kind = HeightFromKind.PreviousLayer;
+            return false;
+        }
+
+        /// <summary>v3 单位映射（空/缺失→fallback；契约 §5：MM/mm/毫米、TOOL_PERCENT/刀具%/%/ToolPercent；未知返回 false）</summary>
+        private static bool TryMapValueUnit(string raw, ValueUnit fallback, out ValueUnit unit)
+        {
+            string t = (raw ?? "").Trim();
+            if (t.Length == 0)
+            {
+                unit = fallback;
+                return true;
+            }
+            if (string.Equals(t, "MM", StringComparison.OrdinalIgnoreCase) || t == "毫米")
+            {
+                unit = ValueUnit.Millimeter;
+                return true;
+            }
+            if (string.Equals(t, "TOOL_PERCENT", StringComparison.OrdinalIgnoreCase) || t == "刀具%" || t == "%"
+                || string.Equals(t, "ToolPercent", StringComparison.OrdinalIgnoreCase))
+            {
+                unit = ValueUnit.ToolPercent;
+                return true;
+            }
+            unit = fallback;
+            return false;
+        }
+
+        private static string UnitText(ValueUnit unit)
+        {
+            return unit == ValueUnit.ToolPercent ? "TOOL_PERCENT(刀具%)" : "MM";
         }
 
         private static string FeedText(double? feed)

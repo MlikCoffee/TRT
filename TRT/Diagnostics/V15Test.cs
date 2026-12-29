@@ -172,7 +172,7 @@ internal static class V15Test
 
             string parentGeom = "";
             try { parentGeom = newOp.ParentGeometry?.Name ?? ""; } catch { }
-            double lenAfterCreate = newOp.GetToolpathLength();
+            double lenAfterCreateV3 = newOp.GetToolpathLength();
             int planVersion = GetInt(newOp, "TRT_PLAN_VERSION");
             int trajCount = GetInt(newOp, "TRT_TRAJ_COUNT");
             string closedEntry = GetString(newOp, "TRT_CLOSED_ENTRY");
@@ -186,6 +186,28 @@ internal static class V15Test
             double cutFeed = GetReal(newOp, "TRT_CUT_FEED");
             double plungeFeed = GetReal(newOp, "TRT_PLUNGE_FEED");
             double leadFeed = GetReal(newOp, "TRT_LEAD_FEED");
+            string engClosed = GetString(newOp, "TRT_ENGAGE_CLOSED");
+            string engOpen = GetString(newOp, "TRT_ENGAGE_OPEN");
+            double engHeight = GetReal(newOp, "TRT_ENGAGE_HEIGHT");
+            string engHeightFrom = GetString(newOp, "TRT_ENGAGE_HEIGHT_FROM");
+            string retractType = GetString(newOp, "TRT_RETRACT_TYPE");
+
+            // 本命令保持 v1.5 旧（SchemaVersion=2）行为回归：新建工序默认 v3，
+            // 这里显式切回 TRT_PLAN_VERSION=2 + 旧 v1.5 参数，再生成得到 expectedV2。
+            SetInt(newOp, "TRT_PLAN_VERSION", 2);
+            SetString(newOp, "TRT_CLOSED_ENTRY", "螺旋");
+            SetString(newOp, "TRT_OPEN_ENTRY", "圆弧");
+            SetReal(newOp, "TRT_SAFE_CLEARANCE", 10.0);
+            SetReal(newOp, "TRT_HELIX_RADIUS", 5.0);
+            SetReal(newOp, "TRT_HELIX_PITCH", 5.0);
+            SetReal(newOp, "TRT_RAMP_ANGLE", 30.0);
+            SetReal(newOp, "TRT_ARC_RADIUS", 5.0);
+            SetReal(newOp, "TRT_LEAD_IN_LENGTH", 5.0);
+            SetReal(newOp, "TRT_CUT_FEED", 1000.0);
+            SetReal(newOp, "TRT_PLUNGE_FEED", 0.0);
+            SetReal(newOp, "TRT_LEAD_FEED", 0.0);
+            setup.GenerateToolPath(new CAMObject[] { newOp });
+            double lenAfterCreate = newOp.GetToolpathLength();
 
             var afterGeom = new List<string>();
             foreach (TaggedObject o in setup.CAMGroupCollection.ToArray())
@@ -194,9 +216,13 @@ internal static class V15Test
 
             log("=== 校验创建结果（A） ===");
             log("  工序=" + newOp.Name + "，类型=" + newOp.GetType().Name + "，父几何组=" + parentGeom);
-            log("  刀轨长度=" + F(lenAfterCreate) + "（预期 " + F(expectedV2) + "）");
-            log("  TRT_PLAN_VERSION=" + planVersion + "，TRT_TRAJ_COUNT=" + trajCount
+            log("  新建默认 v3 刀轨长度=" + F(lenAfterCreateV3) + "（v3 默认，仅记录）");
+            log("  强制 TRT_PLAN_VERSION=2 后刀轨长度=" + F(lenAfterCreate) + "（预期 " + F(expectedV2) + "）");
+            log("  新建时 TRT_PLAN_VERSION=" + planVersion + "，TRT_TRAJ_COUNT=" + trajCount
                 + "，TRT_CLOSED_ENTRY=" + closedEntry + "，TRT_OPEN_ENTRY=" + openEntry);
+            log("  v3 新属性: TRT_ENGAGE_CLOSED=" + engClosed + "，TRT_ENGAGE_OPEN=" + engOpen
+                + "，TRT_ENGAGE_HEIGHT=" + F(engHeight) + "，TRT_ENGAGE_HEIGHT_FROM=" + engHeightFrom
+                + "，TRT_RETRACT_TYPE=" + retractType);
             log("  TRT_SAFE_CLEARANCE=" + F(safeClearance) + "，TRT_HELIX_RADIUS=" + F(helixRadius)
                 + "，TRT_HELIX_PITCH=" + F(helixPitch) + "，TRT_RAMP_ANGLE=" + F(rampAngle)
                 + "，TRT_ARC_RADIUS=" + F(arcRadius) + "，TRT_LEAD_IN_LENGTH=" + F(leadInLength));
@@ -205,15 +231,18 @@ internal static class V15Test
 
             bool parentOk = parentGeom.IndexOf("WORKPIECE", StringComparison.OrdinalIgnoreCase) >= 0;
             bool geomOk = newGeom.Count == 0;
-            bool versionOk = planVersion == 2;
+            bool versionOk = planVersion == 3;
+            bool v3AttrsOk = engClosed == "螺旋" && engOpen == "圆弧" && Near(engHeight, 3.0)
+                && engHeightFrom == "前一层" && retractType == "与进刀相同";
             bool entryOk = closedEntry == "螺旋" && openEntry == "圆弧";
             bool paramsOk = Near(safeClearance, 10.0) && Near(helixRadius, 5.0) && Near(helixPitch, 5.0)
                 && Near(rampAngle, 30.0) && Near(arcRadius, 5.0) && Near(leadInLength, 5.0)
                 && Near(cutFeed, 1000.0) && Near(plungeFeed, 0.0) && Near(leadFeed, 0.0);
             bool lenOk = Math.Abs(lenAfterCreate - expectedV2) <= LengthTol;
-            bool createPass = parentOk && geomOk && versionOk && entryOk && paramsOk && lenOk;
+            bool createPass = parentOk && geomOk && versionOk && v3AttrsOk && entryOk && paramsOk && lenOk;
             log("  检查: 父组=WORKPIECE " + Mark(parentOk) + "；无新几何组 " + Mark(geomOk)
-                + "；PLAN_VERSION=2 " + Mark(versionOk) + "；进退刀属性 " + Mark(entryOk)
+                + "；新建 PLAN_VERSION=3 " + Mark(versionOk) + "；v3 新属性默认 " + Mark(v3AttrsOk)
+                + "；旧进退刀属性 " + Mark(entryOk)
                 + "；参数属性 " + Mark(paramsOk) + "；长度≈" + F(expectedV2) + " " + Mark(lenOk));
 
             // ---- 保存 → 关闭 → 重开 → 再生成 ----

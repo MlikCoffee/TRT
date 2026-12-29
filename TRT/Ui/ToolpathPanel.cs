@@ -69,6 +69,49 @@ public sealed class ToolpathSettings
     /// <summary>切入进给（mm/min）；0 = 沿用 NX 工序进给</summary>
     public decimal LeadFeed = 0m;
 
+    // ---- 全功能加工非切削移动（v3，NX 风格进退刀）：进刀 ----
+    // 单位字段存属性值约定：刀具百分比 = "TOOL_PERCENT"，毫米 = "MM"（OpCreate 写属性时直接用）。
+    /// <summary>封闭区域进刀类型：与开放区域相同 / 螺旋 / 沿形状斜进刀 / 插削 / 无</summary>
+    public string EngageClosed = "螺旋";
+    /// <summary>开放区域进刀类型：与封闭区域相同 / 线性 / 线性-相对于切削 / 圆弧 / 无</summary>
+    public string EngageOpen = "圆弧";
+    /// <summary>螺旋直径（单位见 EngageHelixDiameterUnit）</summary>
+    public decimal EngageHelixDiameter = 90m;
+    /// <summary>螺旋直径单位：TOOL_PERCENT / MM</summary>
+    public string EngageHelixDiameterUnit = "TOOL_PERCENT";
+    /// <summary>斜坡角（度），0 &lt; 角度 &lt; 90</summary>
+    public decimal EngageRampAngle = 15m;
+    /// <summary>进刀高度（mm），切削层上方开始进刀</summary>
+    public decimal EngageHeight = 3m;
+    /// <summary>高度起点：前一层 / 当前层</summary>
+    public string EngageHeightFrom = "前一层";
+    /// <summary>圆弧半径（单位见 EngageArcRadiusUnit）</summary>
+    public decimal EngageArcRadius = 50m;
+    /// <summary>圆弧半径单位：TOOL_PERCENT / MM</summary>
+    public string EngageArcRadiusUnit = "TOOL_PERCENT";
+    /// <summary>圆弧角度（度），0 &lt; 角度 &lt;= 180</summary>
+    public decimal EngageArcAngle = 90m;
+    /// <summary>开放线性长度（单位见 EngageLeadLengthUnit）</summary>
+    public decimal EngageLeadLength = 5m;
+    /// <summary>开放线性长度单位：MM / TOOL_PERCENT</summary>
+    public string EngageLeadLengthUnit = "MM";
+
+    // ---- 全功能加工非切削移动（v3，NX 风格进退刀）：退刀 ----
+    /// <summary>退刀类型：与进刀相同 / 线性 / 圆弧 / 抬刀</summary>
+    public string RetractType = "与进刀相同";
+    /// <summary>最终退刀类型：与退刀相同 / 抬刀</summary>
+    public string RetractFinalType = "与退刀相同";
+    /// <summary>线性退刀长度（单位见 RetractLengthUnit）</summary>
+    public decimal RetractLength = 5m;
+    /// <summary>线性退刀长度单位：MM / TOOL_PERCENT</summary>
+    public string RetractLengthUnit = "MM";
+    /// <summary>圆弧退刀半径（单位见 RetractArcRadiusUnit）</summary>
+    public decimal RetractArcRadius = 50m;
+    /// <summary>圆弧退刀半径单位：TOOL_PERCENT / MM</summary>
+    public string RetractArcRadiusUnit = "TOOL_PERCENT";
+    /// <summary>圆弧退刀角度（度），0 &lt; 角度 &lt;= 180</summary>
+    public decimal RetractArcAngle = 90m;
+
     public override string ToString()
     {
         return $"工序={OperationName}, 类型={OperationType}, 刀具={ToolName}, 实体={BodyName}, 面={FaceNames}, " +
@@ -77,7 +120,13 @@ public sealed class ToolpathSettings
                $"进给={FeedRate}, 转速={SpindleRpm}, " +
                $"封闭进刀={ClosedEntry}, 开放进刀={OpenEntry}, " +
                $"安全高度={SafeClearance}, 螺旋半径={HelixRadius}, 螺旋螺距={HelixPitch}, 斜进刀角度={RampAngleDeg}, " +
-               $"圆弧半径={ArcRadius}, 线性进刀长度={LeadInLength}, 下刀进给={PlungeFeed}, 切入进给={LeadFeed}";
+               $"圆弧半径={ArcRadius}, 线性进刀长度={LeadInLength}, 下刀进给={PlungeFeed}, 切入进给={LeadFeed}; " +
+               $"v3进刀: 封闭={EngageClosed}, 开放={EngageOpen}, 螺旋直径={EngageHelixDiameter}({EngageHelixDiameterUnit}), " +
+               $"斜坡角={EngageRampAngle}, 高度={EngageHeight}, 高度起点={EngageHeightFrom}, " +
+               $"圆弧半径={EngageArcRadius}({EngageArcRadiusUnit}), 圆弧角度={EngageArcAngle}, " +
+               $"开放线性长度={EngageLeadLength}({EngageLeadLengthUnit}); " +
+               $"v3退刀: 类型={RetractType}, 最终类型={RetractFinalType}, 线性长度={RetractLength}({RetractLengthUnit}), " +
+               $"圆弧半径={RetractArcRadius}({RetractArcRadiusUnit}), 圆弧角度={RetractArcAngle}";
     }
 }
 

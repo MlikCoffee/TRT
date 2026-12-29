@@ -45,6 +45,17 @@ namespace TrtEngineTests
                 Run("SafeClosedHelix", TestSafeClosedHelix);
                 Run("SafeClosedRamp", TestSafeClosedRamp);
                 Run("SafeInvalidEntryParams", TestSafeInvalidEntryParams);
+                Run("NxOpenArcDefaults", TestNxOpenArcDefaults);
+                Run("NxOpenLinearRetractLinear", TestNxOpenLinearRetractLinear);
+                Run("NxOpenArcCustomMm", TestNxOpenArcCustomMm);
+                Run("NxClosedHelixExit", TestNxClosedHelixExit);
+                Run("NxHeightFrom", TestNxHeightFrom);
+                Run("NxClosedRampOnShape", TestNxClosedRampOnShape);
+                Run("NxClosedPlungeLift", TestNxClosedPlungeLift);
+                Run("NxNoneEngage", TestNxNoneEngage);
+                Run("NxSameAsOpen", TestNxSameAsOpen);
+                Run("NxFinalRetractLift", TestNxFinalRetractLift);
+                Run("NxInvalidParams", TestNxInvalidParams);
             }
             finally
             {
@@ -640,6 +651,339 @@ namespace TrtEngineTests
         }
 
         // ------------------------------------------------------------------
+        // v3 NX 风格进退刀（SchemaVersion = 3）
+        // ------------------------------------------------------------------
+
+        private static void TestNxOpenArcDefaults()
+        {
+            PlanRequest request = NxRequest(Curve("c0", P(105, 105), P(105, -5)));
+            PlanResult r = new TrtPlanner().Plan(request);
+
+            double arc = 6.0 * Math.PI / 2.0;
+            AssertTrue(r.Success, "expected success: " + DiagText(r));
+            AssertEqual(6, r.Motions.Count, "motions");
+            AssertEqual(MotionType.Rapid, r.Motions[0].Type, "pos rapid type");
+            AssertEqual(MotionRole.Link, r.Motions[0].Role, "pos rapid role");
+            AssertNear(10.0, r.Motions[0].Start.Z, 1e-9, "pos start z");
+            AssertNear(3.0, r.Motions[0].End.Z, 1e-9, "pos end z");
+            AssertEqual(MotionRole.Plunge, r.Motions[1].Role, "plunge role");
+            AssertNear(3.0, r.Motions[1].Start.Z, 1e-9, "plunge start z");
+            AssertEqual(MotionType.Arc, r.Motions[2].Type, "entry arc type");
+            AssertEqual(MotionRole.Entry, r.Motions[2].Role, "entry role");
+            AssertNear(111.0, r.Motions[2].Start.X, 1e-9, "arc start x");
+            AssertNear(111.0, r.Motions[2].Start.Y, 1e-9, "arc start y");
+            AssertNear(6.0, r.Motions[2].Arc.Radius, 1e-9, "arc radius");
+            AssertNear(90.0, r.Motions[2].Arc.SweepDeg, 1e-9, "arc sweep");
+            AssertEqual(MotionRole.Cut, r.Motions[3].Role, "cut role");
+            AssertEqual(MotionType.Arc, r.Motions[4].Type, "exit arc type");
+            AssertEqual(MotionRole.Exit, r.Motions[4].Role, "exit role");
+            AssertNear(111.0, r.Motions[4].End.X, 1e-9, "exit end x");
+            AssertNear(-11.0, r.Motions[4].End.Y, 1e-9, "exit end y");
+            AssertEqual(MotionRole.Retract, r.Motions[5].Role, "retract role");
+            AssertEqual(MotionType.Rapid, r.Motions[5].Type, "retract type");
+            AssertNear(110.0, r.Metrics.CutLength, 1e-9, "cut");
+            AssertNear(3.0 + 2.0 * arc, r.Metrics.LinkLength, 1e-9, "link");
+            AssertNear(17.0, r.Metrics.RapidLength, 1e-9, "rapid");
+            AssertNear(110.0 + 3.0 + 2.0 * arc + 17.0, r.Metrics.TotalLength, 1e-9, "total");
+            AssertContinuity(r);
+            AssertTrue(HasCode(r, "TRT-W-SAFETY-002"), "safety warning");
+        }
+
+        private static void TestNxOpenLinearRetractLinear()
+        {
+            PlanRequest request = NxRequest(Curve("c0", P(0, 0), P(10, 0)));
+            request.Params.Engage.Open = EngageKind.Linear;
+            request.Params.Retract.Type = RetractKind.Linear;
+            request.Params.Retract.Length = 4.0;
+            request.Params.Retract.LengthUnit = ValueUnit.Millimeter;
+            PlanResult r = new TrtPlanner().Plan(request);
+
+            AssertTrue(r.Success, "expected success: " + DiagText(r));
+            AssertEqual(6, r.Motions.Count, "motions");
+            AssertEqual(MotionType.Rapid, r.Motions[0].Type, "pos rapid");
+            AssertEqual(MotionRole.Plunge, r.Motions[1].Role, "plunge role");
+            AssertNear(3.0, r.Motions[1].Start.Z, 1e-9, "plunge start z");
+            AssertEqual(MotionType.Linear, r.Motions[2].Type, "entry type");
+            AssertEqual(MotionRole.Entry, r.Motions[2].Role, "entry role");
+            AssertNear(-5.0, r.Motions[2].Start.X, 1e-9, "entry start x");
+            AssertNear(0.0, r.Motions[2].Start.Z, 1e-9, "entry start z");
+            AssertEqual(MotionRole.Cut, r.Motions[3].Role, "cut");
+            AssertEqual(MotionType.Linear, r.Motions[4].Type, "exit type");
+            AssertEqual(MotionRole.Exit, r.Motions[4].Role, "exit role");
+            AssertNear(10.0, r.Motions[4].Start.X, 1e-9, "exit start x");
+            AssertNear(14.0, r.Motions[4].End.X, 1e-9, "exit end x");
+            AssertEqual(MotionType.Rapid, r.Motions[5].Type, "retract type");
+            AssertEqual(MotionRole.Retract, r.Motions[5].Role, "retract role");
+            AssertNear(10.0, r.Motions[5].End.Z, 1e-9, "retract end z");
+            AssertNear(10.0, r.Metrics.CutLength, 1e-9, "cut");
+            AssertNear(12.0, r.Metrics.LinkLength, 1e-9, "link");
+            AssertNear(17.0, r.Metrics.RapidLength, 1e-9, "rapid");
+            AssertNear(39.0, r.Metrics.TotalLength, 1e-9, "total");
+            AssertContinuity(r);
+
+            PlanRequest rel = NxRequest(Curve("c0", P(0, 0), P(10, 0)));
+            rel.Params.Engage.Open = EngageKind.LinearRelativeToCut;
+            rel.Params.Retract.Type = RetractKind.Linear;
+            rel.Params.Retract.Length = 4.0;
+            rel.Params.Retract.LengthUnit = ValueUnit.Millimeter;
+            PlanResult r2 = new TrtPlanner().Plan(rel);
+            AssertTrue(r2.Success, "relative expected success: " + DiagText(r2));
+            AssertNear(r.Metrics.TotalLength, r2.Metrics.TotalLength, 1e-9, "relative same geometry");
+        }
+
+        private static void TestNxOpenArcCustomMm()
+        {
+            PlanRequest request = NxRequest(Curve("c0", P(0, 0), P(10, 0)));
+            request.Params.Engage.Open = EngageKind.Arc;
+            request.Params.Engage.ArcRadius = 5.0;
+            request.Params.Engage.ArcRadiusUnit = ValueUnit.Millimeter;
+            request.Params.Engage.ArcAngleDeg = 60.0;
+            request.Params.Engage.Height = 2.0;
+            PlanResult r = new TrtPlanner().Plan(request);
+
+            double arc = 5.0 * Math.PI / 3.0;
+            AssertTrue(r.Success, "expected success: " + DiagText(r));
+            AssertEqual(6, r.Motions.Count, "motions");
+            AssertNear(2.0, r.Motions[0].End.Z, 1e-9, "pos end z");
+            AssertEqual(MotionRole.Plunge, r.Motions[1].Role, "plunge");
+            AssertNear(2.0, r.Motions[1].Start.Z, 1e-9, "plunge start z");
+            AssertEqual(MotionType.Arc, r.Motions[2].Type, "entry arc");
+            AssertNear(-4.330127018922193, r.Motions[2].Start.X, 1e-9, "arc start x");
+            AssertNear(2.5, r.Motions[2].Start.Y, 1e-9, "arc start y");
+            AssertNear(60.0, r.Motions[2].Arc.SweepDeg, 1e-9, "arc sweep");
+            AssertNear(5.0, r.Motions[2].Arc.Radius, 1e-9, "arc radius");
+            AssertEqual(MotionRole.Exit, r.Motions[4].Role, "exit arc");
+            AssertNear(14.330127018922193, r.Motions[4].End.X, 1e-9, "exit end x");
+            AssertNear(2.5, r.Motions[4].End.Y, 1e-9, "exit end y");
+            AssertNear(10.0 + 2.0 + 2.0 * arc + 18.0, r.Metrics.TotalLength, 1e-9, "total");
+            AssertNear(10.0, r.Metrics.CutLength, 1e-9, "cut");
+            AssertNear(2.0 + 2.0 * arc, r.Metrics.LinkLength, 1e-9, "link");
+            AssertNear(18.0, r.Metrics.RapidLength, 1e-9, "rapid");
+            AssertContinuity(r);
+        }
+
+        private static void TestNxClosedHelixExit()
+        {
+            PlanRequest request = NxRequest(SquareCurve());
+            PlanResult r = new TrtPlanner().Plan(request);
+
+            double angle = 15.0 * Math.PI / 180.0;
+            double helix = 3.0 / Math.Sin(angle);
+            double pitch = Math.PI * 10.8 * Math.Tan(angle);
+            AssertTrue(r.Success, "expected success: " + DiagText(r));
+            AssertEqual(8, r.Motions.Count, "motions");
+            AssertEqual(MotionType.Rapid, r.Motions[0].Type, "pos rapid");
+            AssertNear(3.0, r.Motions[0].End.Z, 1e-9, "pos end z");
+            AssertEqual(MotionType.Helix, r.Motions[1].Type, "entry helix");
+            AssertEqual(MotionRole.Entry, r.Motions[1].Role, "entry role");
+            AssertNear(5.4, r.Motions[1].Arc.Radius, 1e-9, "helix radius");
+            AssertNear(-pitch, r.Motions[1].Arc.Pitch, 1e-9, "entry pitch");
+            AssertNear(helmSweep(pitch, helix), r.Motions[1].Arc.SweepDeg, 1e-9, "entry sweep");
+            AssertEqual(MotionRole.Cut, r.Motions[2].Role, "cut");
+            AssertEqual(MotionType.Helix, r.Motions[6].Type, "exit helix");
+            AssertEqual(MotionRole.Exit, r.Motions[6].Role, "exit role");
+            AssertNear(5.4, r.Motions[6].Arc.Radius, 1e-9, "exit radius");
+            AssertNear(pitch, r.Motions[6].Arc.Pitch, 1e-9, "exit pitch");
+            AssertNear(r.Motions[1].Arc.SweepDeg, r.Motions[6].Arc.SweepDeg, 1e-9, "exit sweep");
+            AssertEqual(MotionRole.Retract, r.Motions[7].Role, "retract");
+            AssertEqual(MotionType.Rapid, r.Motions[7].Type, "retract type");
+            AssertNear(10.0, r.Motions[7].End.Z, 1e-9, "retract end z");
+            AssertNear(40.0, r.Metrics.CutLength, 1e-9, "cut");
+            AssertNear(2.0 * helix, r.Metrics.LinkLength, 1e-9, "link");
+            AssertNear(14.0, r.Metrics.RapidLength, 1e-9, "rapid");
+            AssertNear(40.0 + 2.0 * helix + 14.0, r.Metrics.TotalLength, 1e-9, "total");
+            AssertContinuity(r);
+        }
+
+        private static double helmSweep(double pitch, double helixLen)
+        {
+            // helixLen = turns * sqrt((2πR)^2 + pitch^2)
+            double turns = helixLen / Math.Sqrt(Math.Pow(2.0 * Math.PI * 5.4, 2.0) + pitch * pitch);
+            return turns * 360.0;
+        }
+
+        private static void TestNxHeightFrom()
+        {
+            PlanRequest prev = NxRequest(SquareCurve());
+            prev.Layers = Abs(0.0, -5.0);
+            PlanResult r = new TrtPlanner().Plan(prev);
+            AssertTrue(r.Success, "prev success: " + DiagText(r));
+            Motion e1 = r.Motions.First(m => m.Role == MotionRole.Entry && m.Context.LayerIndex == 1);
+            AssertNear(3.0, e1.Start.Z, 1e-9, "previous layer top z");
+
+            PlanRequest cur = NxRequest(SquareCurve());
+            cur.Layers = Abs(0.0, -5.0);
+            cur.Params.Engage.HeightFrom = HeightFromKind.CurrentLayer;
+            PlanResult r2 = new TrtPlanner().Plan(cur);
+            AssertTrue(r2.Success, "current success: " + DiagText(r2));
+            Motion e2 = r2.Motions.First(m => m.Role == MotionRole.Entry && m.Context.LayerIndex == 1);
+            AssertNear(-2.0, e2.Start.Z, 1e-9, "current layer top z");
+        }
+
+        private static void TestNxClosedRampOnShape()
+        {
+            PlanRequest request = NxRequest(SquareCurve());
+            request.Params.Engage.Closed = EngageKind.RampOnShape;
+            PlanResult r = new TrtPlanner().Plan(request);
+
+            double angle = 15.0 * Math.PI / 180.0;
+            double L = 3.0 / Math.Tan(angle);
+            double ramp3d = Math.Sqrt(L * L + 9.0);
+            AssertTrue(r.Success, "expected success: " + DiagText(r));
+            AssertEqual(9, r.Motions.Count, "motions");
+            var entries = r.Motions.Where(m => m.Role == MotionRole.Entry).ToList();
+            var exits = r.Motions.Where(m => m.Role == MotionRole.Exit).ToList();
+            var cuts = r.Motions.Where(m => m.Role == MotionRole.Cut).ToList();
+            AssertEqual(2, entries.Count, "entry motions");
+            AssertEqual(2, exits.Count, "exit motions");
+            AssertEqual(3, cuts.Count, "cut motions");
+            AssertTrue(entries.All(m => m.Type == MotionType.Linear), "entry linear");
+            AssertTrue(exits.All(m => m.Type == MotionType.Linear), "exit linear");
+            AssertNear(3.0, entries[0].Start.Z, 1e-9, "ramp start z");
+            AssertNear(10.0, entries[1].End.X, 1e-9, "ramp end x");
+            AssertNear(L - 10.0, entries[1].End.Y, 1e-9, "ramp end y");
+            AssertNear(0.0, entries[1].End.Z, 1e-9, "ramp end z");
+            AssertNear(10.0, cuts[0].Start.X, 1e-9, "cut start x");
+            AssertNear(L - 10.0, cuts[0].Start.Y, 1e-9, "cut start y");
+            AssertNear(40.0 - L, r.Metrics.CutLength, 1e-9, "cut");
+            AssertNear(2.0 * ramp3d, r.Metrics.LinkLength, 1e-9, "link");
+            AssertNear(14.0, r.Metrics.RapidLength, 1e-9, "rapid");
+            AssertNear(40.0 - L + 2.0 * ramp3d + 14.0, r.Metrics.TotalLength, 1e-9, "total");
+            AssertFalse(HasCode(r, "TRT-W-ENTRY-001"), "no space warning");
+            AssertContinuity(r);
+        }
+
+        private static void TestNxClosedPlungeLift()
+        {
+            PlanRequest request = NxRequest(SquareCurve());
+            request.Params.Engage.Closed = EngageKind.Plunge;
+            request.Params.Retract.Type = RetractKind.Lift;
+            PlanResult r = new TrtPlanner().Plan(request);
+
+            AssertTrue(r.Success, "expected success: " + DiagText(r));
+            AssertEqual(7, r.Motions.Count, "motions");
+            AssertEqual(MotionType.Rapid, r.Motions[0].Type, "pos rapid");
+            AssertNear(3.0, r.Motions[0].End.Z, 1e-9, "pos end z");
+            AssertEqual(MotionRole.Plunge, r.Motions[1].Role, "plunge");
+            AssertNear(3.0, r.Motions[1].Start.Z, 1e-9, "plunge start z");
+            AssertEqual(MotionRole.Cut, r.Motions[2].Role, "cut");
+            AssertEqual(MotionRole.Retract, r.Motions[6].Role, "retract");
+            AssertEqual(MotionType.Rapid, r.Motions[6].Type, "retract type");
+            AssertNear(0.0, r.Motions[6].Start.Z, 1e-9, "retract start z");
+            AssertNear(10.0, r.Motions[6].End.Z, 1e-9, "retract end z");
+            AssertNear(40.0, r.Metrics.CutLength, 1e-9, "cut");
+            AssertNear(3.0, r.Metrics.LinkLength, 1e-9, "link");
+            AssertNear(17.0, r.Metrics.RapidLength, 1e-9, "rapid");
+            AssertNear(60.0, r.Metrics.TotalLength, 1e-9, "total");
+            AssertContinuity(r);
+        }
+
+        private static void TestNxNoneEngage()
+        {
+            PlanRequest request = NxRequest(Curve("c0", P(0, 0), P(10, 0)));
+            request.Params.Engage.Open = EngageKind.None;
+            PlanResult r = new TrtPlanner().Plan(request);
+
+            AssertTrue(r.Success, "expected success: " + DiagText(r));
+            AssertEqual(3, r.Motions.Count, "motions");
+            AssertEqual(MotionType.Rapid, r.Motions[0].Type, "pos rapid");
+            AssertEqual(MotionRole.Link, r.Motions[0].Role, "pos role");
+            AssertNear(10.0, r.Motions[0].Start.Z, 1e-9, "pos start z");
+            AssertNear(0.0, r.Motions[0].End.Z, 1e-9, "pos end z");
+            AssertEqual(MotionRole.Cut, r.Motions[1].Role, "cut");
+            AssertEqual(MotionRole.Retract, r.Motions[2].Role, "retract");
+            AssertNear(10.0, r.Metrics.CutLength, 1e-9, "cut");
+            AssertNear(0.0, r.Metrics.LinkLength, 1e-9, "link");
+            AssertNear(20.0, r.Metrics.RapidLength, 1e-9, "rapid");
+            AssertNear(30.0, r.Metrics.TotalLength, 1e-9, "total");
+            AssertContinuity(r);
+        }
+
+        private static void TestNxSameAsOpen()
+        {
+            PlanRequest request = NxRequest(SquareCurve());
+            request.Params.Engage.Closed = EngageKind.SameAsOpen;
+            PlanResult r = new TrtPlanner().Plan(request);
+
+            double arc = 6.0 * Math.PI / 2.0;
+            AssertTrue(r.Success, "expected success: " + DiagText(r));
+            AssertEqual(9, r.Motions.Count, "motions");
+            AssertEqual(MotionType.Arc, r.Motions[2].Type, "entry arc type");
+            AssertEqual(MotionRole.Entry, r.Motions[2].Role, "entry arc role");
+            AssertEqual(MotionType.Arc, r.Motions[7].Type, "exit arc type");
+            AssertEqual(MotionRole.Exit, r.Motions[7].Role, "exit arc role");
+            AssertNear(40.0 + 3.0 + 2.0 * arc + 17.0, r.Metrics.TotalLength, 1e-9, "total");
+            AssertContinuity(r);
+        }
+
+        private static void TestNxFinalRetractLift()
+        {
+            PlanRequest request = NxRequest(
+                Curve("c0", P(0, 0), P(10, 0)),
+                Curve("c1", P(0, 5), P(10, 5)));
+            request.Params.Engage.Open = EngageKind.Linear;
+            request.Params.Retract.Type = RetractKind.Linear;
+            request.Params.Retract.Length = 4.0;
+            request.Params.Retract.LengthUnit = ValueUnit.Millimeter;
+            request.Params.Retract.FinalType = FinalRetractKind.Lift;
+            PlanResult r = new TrtPlanner().Plan(request);
+
+            AssertTrue(r.Success, "expected success: " + DiagText(r));
+            AssertEqual(12, r.Motions.Count, "motions");
+            AssertEqual(1, r.Motions.Count(m => m.Role == MotionRole.Exit), "only first path has exit");
+            AssertTrue(r.Motions.Where(m => m.Role == MotionRole.Exit).All(m => m.Context.PathIndex == 0), "exit path idx");
+            Motion last = r.Motions[r.Motions.Count - 1];
+            AssertEqual(MotionRole.Retract, last.Role, "last role");
+            AssertEqual(MotionType.Rapid, last.Type, "last type");
+            AssertNear(10.0, last.Start.X, 1e-9, "last start x");
+            AssertNear(5.0, last.Start.Y, 1e-9, "last start y");
+            AssertNear(0.0, last.Start.Z, 1e-9, "last start z");
+            AssertNear(10.0, last.End.Z, 1e-9, "last end z");
+            AssertContinuity(r);
+        }
+
+        private static void TestNxInvalidParams()
+        {
+            PlanRequest cycle = NxRequest(SquareCurve());
+            cycle.Params.Engage.Closed = EngageKind.SameAsOpen;
+            cycle.Params.Engage.Open = EngageKind.SameAsClosed;
+            PlanResult r1 = new TrtPlanner().Plan(cycle);
+            AssertFalse(r1.Success, "cycle should fail");
+            AssertEqual(0, r1.Motions.Count, "cycle motions");
+            AssertTrue(HasCode(r1, "TRT-E-ENTRY-001"), "cycle code");
+
+            PlanRequest zeroTool = NxRequest(Curve("c0", P(0, 0), P(10, 0)));
+            zeroTool.Tool.Diameter = 0.0;
+            PlanResult r2 = new TrtPlanner().Plan(zeroTool);
+            AssertFalse(r2.Success, "zero tool should fail");
+            AssertTrue(HasCode(r2, "TRT-E-ENTRY-001"), "zero tool code");
+
+            PlanRequest badArc = NxRequest(Curve("c0", P(0, 0), P(10, 0)));
+            badArc.Params.Engage.ArcAngleDeg = 200.0;
+            PlanResult r3 = new TrtPlanner().Plan(badArc);
+            AssertFalse(r3.Success, "bad arc angle should fail");
+            AssertTrue(HasCode(r3, "TRT-E-ENTRY-001"), "bad arc code");
+
+            PlanRequest badRamp = NxRequest(SquareCurve());
+            badRamp.Params.Engage.RampAngleDeg = 90.0;
+            PlanResult r4 = new TrtPlanner().Plan(badRamp);
+            AssertFalse(r4.Success, "bad ramp angle should fail");
+            AssertTrue(HasCode(r4, "TRT-E-ENTRY-001"), "bad ramp code");
+
+            PlanRequest badEnum = NxRequest(SquareCurve());
+            badEnum.Params.Engage.Closed = (EngageKind)99;
+            PlanResult r5 = new TrtPlanner().Plan(badEnum);
+            AssertFalse(r5.Success, "bad enum should fail");
+            AssertTrue(HasCode(r5, "TRT-E-ENTRY-001"), "bad enum code");
+
+            PlanRequest badRetract = NxRequest(SquareCurve());
+            badRetract.Params.Retract.Type = (RetractKind)99;
+            PlanResult r6 = new TrtPlanner().Plan(badRetract);
+            AssertFalse(r6.Success, "bad retract should fail");
+            AssertTrue(HasCode(r6, "TRT-E-ENTRY-001"), "bad retract code");
+        }
+
+        // ------------------------------------------------------------------
         // Helpers
         // ------------------------------------------------------------------
 
@@ -674,6 +1018,19 @@ namespace TrtEngineTests
         private static TrajectoryCurve ClosedCurve()
         {
             return Curve("closed", P(0, 0), P(10, 0), P(10, 10), P(0, 0));
+        }
+
+        private static TrajectoryCurve SquareCurve()
+        {
+            return Curve("sq", P(0, 0), P(10, 0), P(10, 10), P(0, 10), P(0, 0));
+        }
+
+        private static PlanRequest NxRequest(params TrajectoryCurve[] curves)
+        {
+            PlanRequest request = BaseRequest(curves);
+            request.SchemaVersion = 3;
+            request.Params.SafeClearance = 10.0;
+            return request;
         }
 
         private static PlanRequest SafeRequest(params TrajectoryCurve[] curves)

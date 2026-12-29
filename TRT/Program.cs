@@ -308,6 +308,14 @@ class Program
             return;
         }
 
+        // 生产 v3（NX 风格进退刀）端到端验收（对测试副本：新属性/默认长度/保存重开/6 种进退刀覆盖）
+        if (args.Length >= 2 && args[0].Equals("--test-v3", StringComparison.OrdinalIgnoreCase))
+        {
+            try { V3Test.Run(args[1]); }
+            catch (Exception ex) { Console.WriteLine(">>> 异常: " + ex.GetType().Name + " " + ex.Message); }
+            return;
+        }
+
         // 测试：生成自定义刀轨 CLSF 并导入 NX
         if (args.Any(a => a.Equals("--test-clsf", StringComparison.OrdinalIgnoreCase)))
         {

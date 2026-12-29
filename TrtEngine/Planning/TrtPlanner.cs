@@ -51,10 +51,10 @@ namespace TrtEngine
                 return Fail(diagnostics);
             }
 
-            if (request.SchemaVersion != 1 && request.SchemaVersion != 2)
+            if (request.SchemaVersion != 1 && request.SchemaVersion != 2 && request.SchemaVersion != 3)
             {
                 AddError(diagnostics, "TRT-E-INPUT-002",
-                    string.Format(CultureInfo.InvariantCulture, "SchemaVersion 必须为 1 或 2，实际为 {0}。", request.SchemaVersion));
+                    string.Format(CultureInfo.InvariantCulture, "SchemaVersion 必须为 1、2 或 3，实际为 {0}。", request.SchemaVersion));
             }
 
             if (request.Tool == null)
@@ -141,6 +141,10 @@ namespace TrtEngine
             if (request.SchemaVersion == 2)
             {
                 return PlanSafe(request, layers, curves, diagnostics, ct);
+            }
+            if (request.SchemaVersion == 3)
+            {
+                return PlanSafeNx(request, layers, curves, diagnostics, ct);
             }
 
             ct.ThrowIfCancellationRequested();
@@ -854,6 +858,750 @@ namespace TrtEngine
                 Context = NextContext(ref sequence, layerIndex, pathIndex, curve.Id)
             });
             return plan;
+        }
+
+        // ==================================================================
+        // v3：NX 风格进刀/退刀（SchemaVersion=3）——见 TRT\非切削移动-v3契约.md
+        // ==================================================================
+
+        private sealed class NxEntryPlan
+        {
+            public Point3 SafeStart;
+            public double TopZ;
+            public List<Motion> Motions = new List<Motion>();
+            public List<Point2> CutPoints;
+        }
+
+        private enum NxExitShape
+        {
+            Lift,
+            Linear,
+            Arc,
+            Helix,
+            RampOnShape
+        }
+
+        private static PlanResult PlanSafeNx(PlanRequest request, List<double> layers, List<ValidatedCurve> curves,
+            List<PlanDiagnostic> diagnostics, CancellationToken ct)
+        {
+            MachiningParams p = request.Params;
+            PlanOptions options = request.Options ?? new PlanOptions();
+            EngageSpec eng = p.Engage ?? new EngageSpec();
+            RetractSpec ret = p.Retract ?? new RetractSpec();
+            ValidateNxParams(request.Tool, p, eng, ret, diagnostics);
+            if (HasErrors(diagnostics))
+            {
+                return Fail(diagnostics);
+            }
+
+            int maxPoints = 0;
+            for (int i = 0; i < curves.Count; i++)
+            {
+                if (curves[i].Points.Count > maxPoints) maxPoints = curves[i].Points.Count;
+            }
+            long pathCount = (long)layers.Count * curves.Count;
+            long upperBound = pathCount * ((long)maxPoints + 12L);
+            if (upperBound > options.MaxMotions)
+            {
+                AddError(diagnostics, "TRT-E-LIMIT-001",
+                    string.Format(CultureInfo.InvariantCulture,
+                        "运动数上界 {0} 超过 MaxMotions={1}。", upperBound, options.MaxMotions));
+                return Fail(diagnostics);
+            }
+
+            double maxLayerZ = layers[0];
+            for (int i = 1; i < layers.Count; i++)
+            {
+                if (layers[i] > maxLayerZ) maxLayerZ = layers[i];
+            }
+            double safeZ = maxLayerZ + p.SafeClearance;
+
+            var motions = new List<Motion>((int)Math.Min(upperBound, int.MaxValue));
+            int sequence = 0;
+            int pathIndex = 0;
+            Point3? current = null;
+
+            for (int layerIndex = 0; layerIndex < layers.Count; layerIndex++)
+            {
+                ct.ThrowIfCancellationRequested();
+                double z = layers[layerIndex];
+                for (int curveIndex = 0; curveIndex < curves.Count; curveIndex++)
+                {
+                    ValidatedCurve curve = curves[curveIndex];
+                    bool isLastPath = layerIndex == layers.Count - 1 && curveIndex == curves.Count - 1;
+
+                    EngageKind kind = ResolveNxEngageKind(eng, curve.Closed);
+                    double topZ = ComputeNxEngageTopZ(kind, eng, z, layerIndex, layers, safeZ);
+                    NxEntryPlan entry = BuildEntryNx(curve, z, safeZ, topZ, kind, eng, p, request.Tool,
+                        layerIndex, pathIndex, ref sequence, diagnostics);
+
+                    if (current.HasValue
+                        && GeometryMath.Distance3(current.Value, entry.SafeStart) > ContinuityTolerance)
+                    {
+                        motions.Add(NxMotion(MotionType.Rapid, MotionRole.Link, current.Value, entry.SafeStart,
+                            null, layerIndex, -1, null, ref sequence));
+                    }
+
+                    motions.AddRange(entry.Motions);
+
+                    List<Point2> cutPts = entry.CutPoints;
+                    Point3 cutEnd = new Point3(cutPts[0].X, cutPts[0].Y, z);
+                    for (int k = 0; k + 1 < cutPts.Count; k++)
+                    {
+                        var start = new Point3(cutPts[k].X, cutPts[k].Y, z);
+                        var end = new Point3(cutPts[k + 1].X, cutPts[k + 1].Y, z);
+                        motions.Add(NxMotion(MotionType.Linear, MotionRole.Cut, start, end,
+                            p.CutFeed, layerIndex, pathIndex, curve.Id, ref sequence));
+                        cutEnd = end;
+                    }
+
+                    Point3 after = BuildRetractNx(motions, ref sequence, layerIndex, pathIndex, curve, cutPts,
+                        cutEnd, z, safeZ, entry.TopZ, ret, eng, kind, isLastPath, p, request.Tool, diagnostics);
+                    current = after;
+                    pathIndex++;
+                }
+            }
+
+            for (int i = 0; i < motions.Count; i++)
+            {
+                motions[i].Context.Sequence = i;
+            }
+
+            if (!VerifyMotions(motions, layers, diagnostics))
+            {
+                return Fail(diagnostics);
+            }
+
+            var metrics = BuildMetrics(motions, layers.Count, curves.Count);
+            double cutLength = 0.0, linkLength = 0.0, rapidLength = 0.0, totalLength = 0.0;
+            int cutMoves = 0, linkMoves = 0, rapidMoves = 0;
+            foreach (Motion motion in motions)
+            {
+                double len = MotionLength(motion);
+                totalLength += len;
+                if (motion.Role == MotionRole.Cut)
+                {
+                    cutLength += len;
+                    cutMoves++;
+                }
+                else if (motion.Type == MotionType.Rapid)
+                {
+                    rapidLength += len;
+                    rapidMoves++;
+                }
+                else
+                {
+                    linkLength += len;
+                    linkMoves++;
+                }
+            }
+            metrics.CutLength = cutLength;
+            metrics.LinkLength = linkLength;
+            metrics.RapidLength = rapidLength;
+            metrics.TotalLength = totalLength;
+            metrics.LayerCount = layers.Count;
+            metrics.CurveCount = curves.Count;
+            metrics.CutMoveCount = cutMoves;
+            metrics.LinkMoveCount = linkMoves;
+            metrics.RapidMoveCount = rapidMoves;
+            metrics.MotionCount = motions.Count;
+
+            AddWarning(diagnostics, "TRT-W-SAFETY-002",
+                "v1.5 已启用安全高度/抬刀/进退刀，但引擎未做毛坯、夹具碰撞和过切校验；上机前仍须 NX 仿真/试切确认。");
+
+            return new PlanResult
+            {
+                Success = true,
+                Motions = motions.ToArray(),
+                Metrics = metrics,
+                Diagnostics = diagnostics.ToArray()
+            };
+        }
+
+        private static void ValidateNxParams(ToolSpec tool, MachiningParams p, EngageSpec eng, RetractSpec ret,
+            List<PlanDiagnostic> diagnostics)
+        {
+            if (!GeometryMath.IsFinite(p.SafeClearance) || p.SafeClearance <= 0.0)
+            {
+                AddError(diagnostics, "TRT-E-SAFE-001", "SafeClearance 必须为大于 0 的有限值。");
+            }
+            if (eng == null)
+            {
+                AddError(diagnostics, "TRT-E-ENTRY-001", "Engage 不能为空。");
+                return;
+            }
+            if (ret == null)
+            {
+                AddError(diagnostics, "TRT-E-ENTRY-001", "Retract 不能为空。");
+                return;
+            }
+
+            if (!Enum.IsDefined(typeof(EngageKind), eng.Closed) || !Enum.IsDefined(typeof(EngageKind), eng.Open))
+            {
+                AddError(diagnostics, "TRT-E-ENTRY-001", "Engage.Closed/Open 不是有效的进刀类型。");
+            }
+            if (!(eng.Closed == EngageKind.SameAsOpen || eng.Closed == EngageKind.Helix
+                  || eng.Closed == EngageKind.RampOnShape || eng.Closed == EngageKind.Plunge
+                  || eng.Closed == EngageKind.None))
+            {
+                AddError(diagnostics, "TRT-E-ENTRY-001",
+                    "Engage.Closed 只支持 与开放区域相同/螺旋/沿形状斜进刀/插削/无，实际为 " + eng.Closed + "。");
+            }
+            if (!(eng.Open == EngageKind.SameAsClosed || eng.Open == EngageKind.Linear
+                  || eng.Open == EngageKind.LinearRelativeToCut || eng.Open == EngageKind.Arc
+                  || eng.Open == EngageKind.None))
+            {
+                AddError(diagnostics, "TRT-E-ENTRY-001",
+                    "Engage.Open 只支持 与封闭区域相同/线性/线性-相对于切削/圆弧/无，实际为 " + eng.Open + "。");
+            }
+            if (eng.Closed == EngageKind.SameAsOpen && eng.Open == EngageKind.SameAsClosed)
+            {
+                AddError(diagnostics, "TRT-E-ENTRY-001",
+                    "Engage.Closed=与开放区域相同 与 Engage.Open=与封闭区域相同 互相引用，无法确定进刀类型。");
+            }
+            if (!Enum.IsDefined(typeof(RetractKind), ret.Type))
+            {
+                AddError(diagnostics, "TRT-E-ENTRY-001", "Retract.Type 不是有效的退刀类型。");
+            }
+            if (!Enum.IsDefined(typeof(FinalRetractKind), ret.FinalType))
+            {
+                AddError(diagnostics, "TRT-E-ENTRY-001", "Retract.FinalType 不是有效的最终退刀类型。");
+            }
+            if (!Enum.IsDefined(typeof(HeightFromKind), eng.HeightFrom))
+            {
+                AddError(diagnostics, "TRT-E-ENTRY-001", "Engage.HeightFrom 不是有效的高度起点。");
+            }
+            if (!Enum.IsDefined(typeof(ValueUnit), eng.HelixDiameterUnit)
+                || !Enum.IsDefined(typeof(ValueUnit), eng.ArcRadiusUnit)
+                || !Enum.IsDefined(typeof(ValueUnit), eng.LeadLengthUnit)
+                || !Enum.IsDefined(typeof(ValueUnit), ret.LengthUnit)
+                || !Enum.IsDefined(typeof(ValueUnit), ret.ArcRadiusUnit))
+            {
+                AddError(diagnostics, "TRT-E-ENTRY-001", "尺寸单位无效（只支持 Millimeter/ToolPercent）。");
+            }
+
+            if (!GeometryMath.IsFinite(eng.HelixDiameter) || eng.HelixDiameter <= 0.0)
+                AddError(diagnostics, "TRT-E-ENTRY-001", "Engage.HelixDiameter（螺旋直径）必须为大于 0 的有限值。");
+            if (!GeometryMath.IsFinite(eng.RampAngleDeg) || eng.RampAngleDeg <= 0.0 || eng.RampAngleDeg >= 90.0)
+                AddError(diagnostics, "TRT-E-ENTRY-001", "Engage.RampAngleDeg（斜坡角）必须在 0~90 度之间。");
+            if (!GeometryMath.IsFinite(eng.Height) || eng.Height < 0.0)
+                AddError(diagnostics, "TRT-E-ENTRY-001", "Engage.Height（高度）必须为非负有限值。");
+            if (!GeometryMath.IsFinite(eng.ArcRadius) || eng.ArcRadius <= 0.0)
+                AddError(diagnostics, "TRT-E-ENTRY-001", "Engage.ArcRadius（圆弧半径）必须为大于 0 的有限值。");
+            if (!GeometryMath.IsFinite(eng.ArcAngleDeg) || eng.ArcAngleDeg <= 0.0 || eng.ArcAngleDeg > 180.0)
+                AddError(diagnostics, "TRT-E-ENTRY-001", "Engage.ArcAngleDeg（圆弧角度）必须在 0~180 度之间。");
+            if (!GeometryMath.IsFinite(eng.LeadLength) || eng.LeadLength <= 0.0)
+                AddError(diagnostics, "TRT-E-ENTRY-001", "Engage.LeadLength（线性进刀长度）必须为大于 0 的有限值。");
+            if (!GeometryMath.IsFinite(ret.Length) || ret.Length <= 0.0)
+                AddError(diagnostics, "TRT-E-ENTRY-001", "Retract.Length（退刀线性长度）必须为大于 0 的有限值。");
+            if (!GeometryMath.IsFinite(ret.ArcRadius) || ret.ArcRadius <= 0.0)
+                AddError(diagnostics, "TRT-E-ENTRY-001", "Retract.ArcRadius（退刀圆弧半径）必须为大于 0 的有限值。");
+            if (!GeometryMath.IsFinite(ret.ArcAngleDeg) || ret.ArcAngleDeg <= 0.0 || ret.ArcAngleDeg > 180.0)
+                AddError(diagnostics, "TRT-E-ENTRY-001", "Retract.ArcAngleDeg（退刀圆弧角度）必须在 0~180 度之间。");
+
+            bool usesPercent = eng.HelixDiameterUnit == ValueUnit.ToolPercent
+                || eng.ArcRadiusUnit == ValueUnit.ToolPercent
+                || eng.LeadLengthUnit == ValueUnit.ToolPercent
+                || ret.LengthUnit == ValueUnit.ToolPercent
+                || ret.ArcRadiusUnit == ValueUnit.ToolPercent;
+            if (usesPercent && (tool == null || !GeometryMath.IsFinite(tool.Diameter) || tool.Diameter <= 0.0))
+            {
+                AddError(diagnostics, "TRT-E-ENTRY-001",
+                    "进退刀参数使用了 %刀具 单位，但当前刀具直径无效（Tool.Diameter="
+                    + (tool == null ? "null" : tool.Diameter.ToString("0.###", CultureInfo.InvariantCulture)) + "）；请检查当前刀或改用 mm。");
+            }
+        }
+
+        private static EngageKind ResolveNxEngageKind(EngageSpec eng, bool closed)
+        {
+            if (closed)
+            {
+                return eng.Closed == EngageKind.SameAsOpen ? eng.Open : eng.Closed;
+            }
+            return eng.Open == EngageKind.SameAsClosed ? eng.Closed : eng.Open;
+        }
+
+        private static double ComputeNxEngageTopZ(EngageKind kind, EngageSpec eng, double z, int layerIndex,
+            List<double> layers, double safeZ)
+        {
+            if (kind == EngageKind.None)
+            {
+                return z;
+            }
+            double baseZ = z;
+            if (kind == EngageKind.Helix || kind == EngageKind.RampOnShape || kind == EngageKind.Plunge)
+            {
+                if (eng.HeightFrom == HeightFromKind.PreviousLayer && layerIndex > 0)
+                {
+                    baseZ = layers[layerIndex - 1];
+                }
+            }
+            return Clamp(baseZ + eng.Height, z, safeZ);
+        }
+
+        private static double ResolveNxValue(double value, ValueUnit unit, ToolSpec tool)
+        {
+            return unit == ValueUnit.ToolPercent ? value / 100.0 * tool.Diameter : value;
+        }
+
+        private static double PolylineLength(IReadOnlyList<Point2> pts)
+        {
+            double sum = 0.0;
+            for (int i = 1; i < pts.Count; i++)
+            {
+                sum += GeometryMath.Distance2(pts[i - 1], pts[i]);
+            }
+            return sum;
+        }
+
+        private static double Clamp(double v, double min, double max)
+        {
+            return v < min ? min : (v > max ? max : v);
+        }
+
+        private static Motion NxMotion(MotionType type, MotionRole role, Point3 start, Point3 end, double? feed,
+            int layerIndex, int pathIndex, string curveId, ref int sequence, ArcSpec arc = null)
+        {
+            return new Motion
+            {
+                Type = type,
+                Role = role,
+                Start = start,
+                End = end,
+                ToolAxis = Vec3.UnitZ,
+                Feed = feed,
+                Arc = arc,
+                Context = NextContext(ref sequence, layerIndex, pathIndex, curveId)
+            };
+        }
+
+        private static NxEntryPlan BuildEntryNx(ValidatedCurve curve, double z, double safeZ, double topZ,
+            EngageKind kind, EngageSpec eng, MachiningParams p, ToolSpec tool, int layerIndex, int pathIndex,
+            ref int sequence, List<PlanDiagnostic> diagnostics)
+        {
+            var plan = new NxEntryPlan();
+            Point2 p0 = curve.Points[0];
+            Point2 p1 = curve.Points[1];
+            double dx = p1.X - p0.X;
+            double dy = p1.Y - p0.Y;
+            double segLen = Math.Sqrt(dx * dx + dy * dy);
+            double ux = dx / segLen;
+            double uy = dy / segLen;
+            double nx = -uy;
+            double ny = ux;
+
+            var engage = new List<Motion>();
+            var cutPts = new List<Point2>(curve.Points);
+            double effTopZ = topZ;
+            Point2 entryXY = p0;
+            double h = topZ - z;
+
+            if (kind == EngageKind.Helix)
+            {
+                if (h > 1e-9)
+                {
+                    double diameter = ResolveNxValue(eng.HelixDiameter, eng.HelixDiameterUnit, tool);
+                    double radius = diameter / 2.0;
+                    double pitch = Math.PI * diameter * Math.Tan(eng.RampAngleDeg * Math.PI / 180.0);
+                    double turns = h / pitch;
+                    double sweepDeg = turns * 360.0;
+                    double sweepRad = sweepDeg * Math.PI / 180.0;
+                    double cx = p0.X + radius;
+                    double cy = p0.Y;
+                    double thetaEnd = Math.PI;
+                    double thetaStart = thetaEnd - sweepRad;
+                    double sx = cx + radius * Math.Cos(thetaStart);
+                    double sy = cy + radius * Math.Sin(thetaStart);
+                    entryXY = new Point2(sx, sy);
+                    engage.Add(NxMotion(MotionType.Helix, MotionRole.Entry,
+                        new Point3(sx, sy, topZ), new Point3(p0.X, p0.Y, z), p.LeadFeed,
+                        layerIndex, pathIndex, curve.Id, ref sequence,
+                        new ArcSpec
+                        {
+                            Center = new Point3(cx, cy, z),
+                            Radius = radius,
+                            Clockwise = false,
+                            SweepDeg = sweepDeg,
+                            Pitch = -pitch,
+                            Tolerance = 0.01
+                        }));
+                }
+                else
+                {
+                    effTopZ = z;
+                }
+            }
+            else if (kind == EngageKind.RampOnShape)
+            {
+                if (h > 1e-9)
+                {
+                    double totalLen = PolylineLength(curve.Points);
+                    double angleRad = eng.RampAngleDeg * Math.PI / 180.0;
+                    double needL = h / Math.Tan(angleRad);
+                    double L = needL;
+                    if (L > totalLen)
+                    {
+                        L = totalLen * 0.95;
+                        effTopZ = z + L * Math.Tan(angleRad);
+                        AddWarning(diagnostics, "TRT-W-ENTRY-001",
+                            string.Format(CultureInfo.InvariantCulture,
+                                "轨迹 {0}：沿形状斜进刀空间不足（需要水平 {1:0.###}mm，曲线长 {2:0.###}mm），进刀高度已由 {3:0.###}mm 降为 {4:0.###}mm。",
+                                curve.Id, needL, totalLen, h, effTopZ - z), layerIndex, curve.Id);
+                    }
+                    if (L > 1e-9 && effTopZ > z + 1e-9)
+                    {
+                        var cutList = new List<Point2>();
+                        double remaining = L;
+                        double hEff = effTopZ - z;
+                        double consumed = 0.0;
+                        double curX = p0.X, curY = p0.Y, curZ = effTopZ;
+                        int i = 0;
+                        while (remaining > 1e-9 && i < curve.Points.Count - 1)
+                        {
+                            Point2 a = curve.Points[i];
+                            Point2 b = curve.Points[i + 1];
+                            double seg = GeometryMath.Distance2(a, b);
+                            if (seg <= 1e-12) { i++; continue; }
+                            double step = Math.Min(seg, remaining);
+                            double frac = step / seg;
+                            double qx = a.X + (b.X - a.X) * frac;
+                            double qy = a.Y + (b.Y - a.Y) * frac;
+                            consumed += step;
+                            double qz = effTopZ - hEff * Math.Min(1.0, consumed / L);
+                            engage.Add(NxMotion(MotionType.Linear, MotionRole.Entry,
+                                new Point3(curX, curY, curZ), new Point3(qx, qy, qz), p.LeadFeed,
+                                layerIndex, pathIndex, curve.Id, ref sequence));
+                            curX = qx; curY = qy; curZ = qz;
+                            remaining -= step;
+                            if (step < seg - 1e-9)
+                            {
+                                cutList.Add(new Point2(qx, qy));
+                                for (int k = i + 1; k < curve.Points.Count; k++) cutList.Add(curve.Points[k]);
+                                i = curve.Points.Count;
+                            }
+                            else
+                            {
+                                i++;
+                            }
+                        }
+                        if (cutList.Count == 0)
+                        {
+                            cutList.Add(new Point2(curX, curY));
+                            int startK = Math.Min(i + 1, curve.Points.Count);
+                            for (int k = startK; k < curve.Points.Count; k++) cutList.Add(curve.Points[k]);
+                        }
+                        cutPts = cutList;
+                    }
+                    else
+                    {
+                        effTopZ = z;
+                    }
+                }
+                else
+                {
+                    effTopZ = z;
+                }
+                entryXY = p0;
+            }
+            else if (kind == EngageKind.Plunge)
+            {
+                if (h > 1e-9)
+                {
+                    engage.Add(NxMotion(MotionType.Linear, MotionRole.Plunge,
+                        new Point3(p0.X, p0.Y, topZ), new Point3(p0.X, p0.Y, z), p.PlungeFeed,
+                        layerIndex, pathIndex, curve.Id, ref sequence));
+                }
+                else
+                {
+                    effTopZ = z;
+                }
+            }
+            else if (kind == EngageKind.Linear || kind == EngageKind.LinearRelativeToCut)
+            {
+                double L = ResolveNxValue(eng.LeadLength, eng.LeadLengthUnit, tool);
+                double sx = p0.X - ux * L;
+                double sy = p0.Y - uy * L;
+                entryXY = new Point2(sx, sy);
+                if (h > 1e-9)
+                {
+                    engage.Add(NxMotion(MotionType.Linear, MotionRole.Plunge,
+                        new Point3(sx, sy, topZ), new Point3(sx, sy, z), p.PlungeFeed,
+                        layerIndex, pathIndex, curve.Id, ref sequence));
+                }
+                engage.Add(NxMotion(MotionType.Linear, MotionRole.Entry,
+                    new Point3(sx, sy, z), new Point3(p0.X, p0.Y, z), p.LeadFeed,
+                    layerIndex, pathIndex, curve.Id, ref sequence));
+            }
+            else if (kind == EngageKind.Arc)
+            {
+                double R = ResolveNxValue(eng.ArcRadius, eng.ArcRadiusUnit, tool);
+                double phiDeg = eng.ArcAngleDeg;
+                double phi = phiDeg * Math.PI / 180.0;
+                double cx = p0.X + nx * R;
+                double cy = p0.Y + ny * R;
+                double thetaEnd = Math.Atan2(p0.Y - cy, p0.X - cx);
+                double thetaStart = thetaEnd - phi;
+                double sx = cx + R * Math.Cos(thetaStart);
+                double sy = cy + R * Math.Sin(thetaStart);
+                entryXY = new Point2(sx, sy);
+                if (h > 1e-9)
+                {
+                    engage.Add(NxMotion(MotionType.Linear, MotionRole.Plunge,
+                        new Point3(sx, sy, topZ), new Point3(sx, sy, z), p.PlungeFeed,
+                        layerIndex, pathIndex, curve.Id, ref sequence));
+                }
+                engage.Add(NxMotion(MotionType.Arc, MotionRole.Entry,
+                    new Point3(sx, sy, z), new Point3(p0.X, p0.Y, z), p.LeadFeed,
+                    layerIndex, pathIndex, curve.Id, ref sequence,
+                    new ArcSpec
+                    {
+                        Center = new Point3(cx, cy, z),
+                        Radius = R,
+                        Clockwise = false,
+                        SweepDeg = phiDeg,
+                        Pitch = 0.0,
+                        Tolerance = 0.01
+                    }));
+            }
+            else
+            {
+                // EngageKind.None（其他值已在 ValidateNxParams 拦截）
+                effTopZ = z;
+            }
+
+            plan.SafeStart = new Point3(entryXY.X, entryXY.Y, safeZ);
+            plan.TopZ = effTopZ;
+            plan.CutPoints = cutPts;
+
+            if (effTopZ < safeZ - 1e-9)
+            {
+                plan.Motions.Add(NxMotion(MotionType.Rapid, MotionRole.Link,
+                    new Point3(entryXY.X, entryXY.Y, safeZ), new Point3(entryXY.X, entryXY.Y, effTopZ),
+                    null, layerIndex, pathIndex, curve.Id, ref sequence));
+            }
+            plan.Motions.AddRange(engage);
+            return plan;
+        }
+
+        private static Point3 BuildRetractNx(List<Motion> motions, ref int sequence, int layerIndex, int pathIndex,
+            ValidatedCurve curve, List<Point2> cutPts, Point3 cutEnd, double z, double safeZ, double topZ,
+            RetractSpec ret, EngageSpec eng, EngageKind engageKind, bool isLastPath, MachiningParams p,
+            ToolSpec tool, List<PlanDiagnostic> diagnostics)
+        {
+            bool fromSameAsEngage = ret.Type == RetractKind.SameAsEngage;
+            NxExitShape shape;
+            if (isLastPath && ret.FinalType == FinalRetractKind.Lift)
+            {
+                shape = NxExitShape.Lift;
+            }
+            else if (fromSameAsEngage)
+            {
+                switch (engageKind)
+                {
+                    case EngageKind.Helix:
+                        shape = NxExitShape.Helix;
+                        break;
+                    case EngageKind.RampOnShape:
+                        shape = NxExitShape.RampOnShape;
+                        break;
+                    case EngageKind.Linear:
+                    case EngageKind.LinearRelativeToCut:
+                        shape = NxExitShape.Linear;
+                        break;
+                    case EngageKind.Arc:
+                        shape = NxExitShape.Arc;
+                        break;
+                    default:
+                        shape = NxExitShape.Lift;
+                        break;
+                }
+            }
+            else
+            {
+                switch (ret.Type)
+                {
+                    case RetractKind.Linear:
+                        shape = NxExitShape.Linear;
+                        break;
+                    case RetractKind.Arc:
+                        shape = NxExitShape.Arc;
+                        break;
+                    default:
+                        shape = NxExitShape.Lift;
+                        break;
+                }
+            }
+
+            Point3 safeEnd = new Point3(cutEnd.X, cutEnd.Y, safeZ);
+
+            if (shape == NxExitShape.Lift)
+            {
+                if (Math.Abs(cutEnd.Z - safeZ) > 1e-9)
+                {
+                    motions.Add(NxMotion(MotionType.Rapid, MotionRole.Retract,
+                        cutEnd, safeEnd, null, layerIndex, pathIndex, curve.Id, ref sequence));
+                }
+                return safeEnd;
+            }
+
+            // 末段方向（切削折线；退化时用原曲线末段）
+            double ux = 1.0, uy = 0.0;
+            if (cutPts.Count >= 2)
+            {
+                double ddx = cutPts[cutPts.Count - 1].X - cutPts[cutPts.Count - 2].X;
+                double ddy = cutPts[cutPts.Count - 1].Y - cutPts[cutPts.Count - 2].Y;
+                double len = Math.Sqrt(ddx * ddx + ddy * ddy);
+                if (len > 1e-12) { ux = ddx / len; uy = ddy / len; }
+            }
+            else if (curve.Points.Count >= 2)
+            {
+                double ddx = curve.Points[curve.Points.Count - 1].X - curve.Points[curve.Points.Count - 2].X;
+                double ddy = curve.Points[curve.Points.Count - 1].Y - curve.Points[curve.Points.Count - 2].Y;
+                double len = Math.Sqrt(ddx * ddx + ddy * ddy);
+                if (len > 1e-12) { ux = ddx / len; uy = ddy / len; }
+            }
+            double nx = -uy;
+            double ny = ux;
+
+            if (shape == NxExitShape.Linear)
+            {
+                double L = fromSameAsEngage
+                    ? ResolveNxValue(eng.LeadLength, eng.LeadLengthUnit, tool)
+                    : ResolveNxValue(ret.Length, ret.LengthUnit, tool);
+                var end = new Point3(cutEnd.X + ux * L, cutEnd.Y + uy * L, z);
+                motions.Add(NxMotion(MotionType.Linear, MotionRole.Exit, cutEnd, end, null,
+                    layerIndex, pathIndex, curve.Id, ref sequence));
+                var safe = new Point3(end.X, end.Y, safeZ);
+                motions.Add(NxMotion(MotionType.Rapid, MotionRole.Retract, end, safe, null,
+                    layerIndex, pathIndex, curve.Id, ref sequence));
+                return safe;
+            }
+
+            if (shape == NxExitShape.Arc)
+            {
+                double R = fromSameAsEngage
+                    ? ResolveNxValue(eng.ArcRadius, eng.ArcRadiusUnit, tool)
+                    : ResolveNxValue(ret.ArcRadius, ret.ArcRadiusUnit, tool);
+                double phiDeg = fromSameAsEngage ? eng.ArcAngleDeg : ret.ArcAngleDeg;
+                double phi = phiDeg * Math.PI / 180.0;
+                double cx = cutEnd.X + nx * R;
+                double cy = cutEnd.Y + ny * R;
+                double thetaStart = Math.Atan2(cutEnd.Y - cy, cutEnd.X - cx);
+                double thetaEnd = thetaStart + phi;
+                var end = new Point3(cx + R * Math.Cos(thetaEnd), cy + R * Math.Sin(thetaEnd), z);
+                motions.Add(NxMotion(MotionType.Arc, MotionRole.Exit, cutEnd, end, null,
+                    layerIndex, pathIndex, curve.Id, ref sequence,
+                    new ArcSpec
+                    {
+                        Center = new Point3(cx, cy, z),
+                        Radius = R,
+                        Clockwise = false,
+                        SweepDeg = phiDeg,
+                        Pitch = 0.0,
+                        Tolerance = 0.01
+                    }));
+                var safe = new Point3(end.X, end.Y, safeZ);
+                motions.Add(NxMotion(MotionType.Rapid, MotionRole.Retract, end, safe, null,
+                    layerIndex, pathIndex, curve.Id, ref sequence));
+                return safe;
+            }
+
+            if (shape == NxExitShape.Helix)
+            {
+                double diameter = ResolveNxValue(eng.HelixDiameter, eng.HelixDiameterUnit, tool);
+                double radius = diameter / 2.0;
+                double pitch = Math.PI * diameter * Math.Tan(eng.RampAngleDeg * Math.PI / 180.0);
+                double h = topZ - z;
+                if (h <= 1e-9)
+                {
+                    motions.Add(NxMotion(MotionType.Rapid, MotionRole.Retract, cutEnd, safeEnd, null,
+                        layerIndex, pathIndex, curve.Id, ref sequence));
+                    return safeEnd;
+                }
+                double turns = h / pitch;
+                double sweepDeg = turns * 360.0;
+                double sweepRad = sweepDeg * Math.PI / 180.0;
+                double cx = cutEnd.X + radius;
+                double cy = cutEnd.Y;
+                var end = new Point3(cx + radius * Math.Cos(Math.PI + sweepRad),
+                    cy + radius * Math.Sin(Math.PI + sweepRad), topZ);
+                motions.Add(NxMotion(MotionType.Helix, MotionRole.Exit, cutEnd, end, null,
+                    layerIndex, pathIndex, curve.Id, ref sequence,
+                    new ArcSpec
+                    {
+                        // NX 的 UF_PATH_helical_motion 约定：arc_center 是“螺旋终点处的中心”，
+                        // 出口螺旋终点在 topZ，所以圆心 Z 必须是 topZ（不是切削层 z）。
+                        Center = new Point3(cx, cy, topZ),
+                        Radius = radius,
+                        Clockwise = false,
+                        SweepDeg = sweepDeg,
+                        Pitch = pitch,
+                        Tolerance = 0.01
+                    }));
+                var safe = new Point3(end.X, end.Y, safeZ);
+                if (Math.Abs(end.Z - safeZ) > 1e-9)
+                {
+                    motions.Add(NxMotion(MotionType.Rapid, MotionRole.Retract, end, safe, null,
+                        layerIndex, pathIndex, curve.Id, ref sequence));
+                }
+                return safe;
+            }
+
+            // RampOnShape 退刀：沿原曲线点列从 cutEnd 逆向上升
+            if (topZ - z <= 1e-9)
+            {
+                motions.Add(NxMotion(MotionType.Rapid, MotionRole.Retract, cutEnd, safeEnd, null,
+                    layerIndex, pathIndex, curve.Id, ref sequence));
+                return safeEnd;
+            }
+            {
+                double totalLen = PolylineLength(curve.Points);
+                double angleRad = eng.RampAngleDeg * Math.PI / 180.0;
+                double needL = (topZ - z) / Math.Tan(angleRad);
+                double L = needL;
+                double topZ2 = topZ;
+                if (L > totalLen)
+                {
+                    L = totalLen * 0.95;
+                    topZ2 = z + L * Math.Tan(angleRad);
+                    AddWarning(diagnostics, "TRT-W-ENTRY-001",
+                        string.Format(CultureInfo.InvariantCulture,
+                            "轨迹 {0}：沿形状退刀空间不足（需要水平 {1:0.###}mm，曲线长 {2:0.###}mm），退刀高度已降为 {3:0.###}mm。",
+                            curve.Id, needL, totalLen, topZ2 - z), layerIndex, curve.Id);
+                }
+                double remaining = L;
+                double hEff = topZ2 - z;
+                double consumed = 0.0;
+                double curX = cutEnd.X, curY = cutEnd.Y, curZ = z;
+                int i = curve.Points.Count - 1;
+                while (remaining > 1e-9 && i > 0)
+                {
+                    Point2 a = curve.Points[i];
+                    Point2 b = curve.Points[i - 1];
+                    double seg = GeometryMath.Distance2(a, b);
+                    if (seg <= 1e-12) { i--; continue; }
+                    double step = Math.Min(seg, remaining);
+                    double frac = step / seg;
+                    double qx = a.X + (b.X - a.X) * frac;
+                    double qy = a.Y + (b.Y - a.Y) * frac;
+                    consumed += step;
+                    double qz = z + hEff * Math.Min(1.0, consumed / L);
+                    motions.Add(NxMotion(MotionType.Linear, MotionRole.Exit,
+                        new Point3(curX, curY, curZ), new Point3(qx, qy, qz), null,
+                        layerIndex, pathIndex, curve.Id, ref sequence));
+                    curX = qx; curY = qy; curZ = qz;
+                    remaining -= step;
+                    if (step < seg - 1e-9) break;
+                    i--;
+                }
+                var safe = new Point3(curX, curY, safeZ);
+                if (Math.Abs(curZ - safeZ) > 1e-9)
+                {
+                    motions.Add(NxMotion(MotionType.Rapid, MotionRole.Retract,
+                        new Point3(curX, curY, curZ), safe, null, layerIndex, pathIndex, curve.Id, ref sequence));
+                }
+                return safe;
+            }
         }
 
         private static MotionContext NextContext(ref int sequence, int layerIndex, int pathIndex, string curveId)

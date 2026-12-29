@@ -158,8 +158,8 @@ internal static class V1Test
             int planVersionAfterCreate = GetInt(newOp, "TRT_PLAN_VERSION");
             double lenAfterCreateV2 = newOp.GetToolpathLength();
 
-            // 新建工序默认 v1.5（PLAN_VERSION=2）；本命令后续验证 v1 兼容：显式切回 1 再生成。
-            bool planVersionOk = planVersionAfterCreate == 2;
+            // 新建工序默认写 v3（NX 进退刀）；本命令后续验证 v1 兼容：显式切回 1 再生成。
+            bool planVersionOk = planVersionAfterCreate == 3;
             if (planVersionOk)
             {
                 SetInt(newOp, "TRT_PLAN_VERSION", 1);
@@ -201,7 +201,7 @@ internal static class V1Test
             bool createPass = parentOk && geomOk && countOk && infoOk && lenOk && patternOk;
             log("  检查: 父组=WORKPIECE " + Mark(parentOk) + "；无新几何组(不再建 MILL_BND) " + Mark(geomOk)
                 + "；快照 2 段 " + Mark(countOk) + "；INFO " + Mark(infoOk)
-                + "；PLAN_VERSION=2 " + Mark(planVersionOk) + "；v1 兼容长度 375.5635 " + Mark(lenOk)
+                + "；PLAN_VERSION=3 " + Mark(planVersionOk) + "；v1 兼容长度 375.5635 " + Mark(lenOk)
                 + "；Pattern=轮廓 " + Mark(patternOk));
 
             // ---- 保存 → 关闭 → 重开 → 再生成 ----

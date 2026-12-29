@@ -27,10 +27,17 @@ public sealed class OperationWindow : Form
     private TextBox _txtName = null!;
     private ComboBox _cmbType = null!, _cmbTool = null!, _cmbPattern = null!, _cmbStepType = null!;
     private Label _lblStep = null!;
+    // 全功能加工非切削移动（v3，NX 风格进退刀）
     private ComboBox _cmbClosedEntry = null!, _cmbOpenEntry = null!;
-    // 全功能加工非切削移动（v1.5）：进退刀参数（纯 TextBox）
-    private TextBox _txtSafeClearance = null!, _txtHelixRadius = null!, _txtHelixPitch = null!, _txtRampAngle = null!;
-    private TextBox _txtArcRadius = null!, _txtLeadIn = null!, _txtPlungeFeed = null!, _txtLeadFeed = null!;
+    private TextBox _txtEngageHelixDiameter = null!, _txtEngageRampAngle = null!, _txtEngageHeight = null!;
+    private ComboBox _cmbEngageHelixDiameterUnit = null!, _cmbEngageHeightFrom = null!;
+    private TextBox _txtEngageArcRadius = null!, _txtEngageArcAngle = null!, _txtEngageLeadLength = null!;
+    private ComboBox _cmbEngageArcRadiusUnit = null!, _cmbEngageLeadLengthUnit = null!;
+    private ComboBox _cmbRetractType = null!, _cmbRetractFinalType = null!;
+    private TextBox _txtRetractLength = null!, _txtRetractArcRadius = null!, _txtRetractArcAngle = null!;
+    private ComboBox _cmbRetractLengthUnit = null!, _cmbRetractArcRadiusUnit = null!;
+    // 安全高度 / 进给（沿用 v1.5 字段；纯 TextBox）
+    private TextBox _txtSafeClearance = null!, _txtPlungeFeed = null!, _txtLeadFeed = null!;
     private ComboBox _cmbDepthType = null!;
     private ComboBox _cmbProcessType = null!;
     private TextBox _txtStep = null!, _txtDepth = null!;
@@ -1249,86 +1256,239 @@ public sealed class OperationWindow : Form
     }
 
     /// <summary>
-    /// 非切削移动（全功能加工）：封闭进刀 / 开放进刀两个下拉 + v1.5 进退刀参数。
-    /// 选择写工序属性 TRT_CLOSED_ENTRY / TRT_OPEN_ENTRY；参数随 OpCreate 写入 TRT_* 属性，
-    /// v1.5 的进退刀轨迹已按这些属性接入（v1 旧工序没有 TRT_PLAN_VERSION，仍走原逻辑）。
+    /// 非切削移动（全功能加工）：NX 风格「进刀」「退刀」「安全/进给」三组。
+    /// v3 契约为准：类型/参数随 OpCreate 写入 TRT_ENGAGE_* / TRT_RETRACT_* 属性（TRT_PLAN_VERSION=3）；
+    /// 旧 v2 属性仍由 OpCreate 用旧字段默认值继续写，保持 v2 兼容。这里没有回填已有工序路径。
     /// </summary>
     private Panel BuildNonCuttingPage()
     {
         // 内容较高：小屏（窗口被 ClampToScreen 压缩）时允许滚动，避免底部输入/说明被裁掉
         var page = new Panel { BackColor = Theme.WindowBg, AutoScroll = true };
-        var g = Group("非切削移动", 0, 0, 760, 610, out int t);
-        int y = t;
 
-        _cmbClosedEntry = new ComboBox { Location = new Point(430, y), Size = new Size(300, 28), DropDownStyle = ComboBoxStyle.DropDownList };
-        _cmbClosedEntry.Items.AddRange(new object[] { "螺旋", "插削", "沿形状斜进刀" });
-        _cmbClosedEntry.SelectedIndex = 0;
-        g.Controls.Add(RowLabel("封闭进刀", 12, y));
-        g.Controls.Add(_cmbClosedEntry);
-        y += 46;
+        // ================= 进刀 =================
+        var gEngage = Group("进刀", 0, 0, 720, 412, out int te);
+        int ye = te;
 
-        _cmbOpenEntry = new ComboBox { Location = new Point(430, y), Size = new Size(300, 28), DropDownStyle = ComboBoxStyle.DropDownList };
-        _cmbOpenEntry.Items.AddRange(new object[] { "圆弧", "线性" });
-        _cmbOpenEntry.SelectedIndex = 0;
-        g.Controls.Add(RowLabel("开放进刀", 12, y));
-        g.Controls.Add(_cmbOpenEntry);
-        y += 46;
+        _cmbClosedEntry = MakeCombo(330, ye, 360);
+        _cmbClosedEntry.Items.AddRange(new object[] { "与开放区域相同", "螺旋", "沿形状斜进刀", "插削", "无" });
+        _cmbClosedEntry.SelectedIndex = 1;   // 默认 螺旋
+        gEngage.Controls.Add(RowLabel("封闭区域进刀类型", 12, ye));
+        gEngage.Controls.Add(_cmbClosedEntry);
+        ye += 40;
 
-        // ---- v1.5 进退刀参数（纯 TextBox；初始值 10/5/5/30/5/5/0/0） ----
-        _txtSafeClearance = MakeText(430, y, 300, "10");
-        g.Controls.Add(RowLabel("安全高度 mm（最高切削层 Z + 该值）", 12, y));
-        g.Controls.Add(_txtSafeClearance);
-        y += 42;
+        _cmbOpenEntry = MakeCombo(330, ye, 360);
+        _cmbOpenEntry.Items.AddRange(new object[] { "与封闭区域相同", "线性", "线性-相对于切削", "圆弧", "无" });
+        _cmbOpenEntry.SelectedIndex = 3;     // 默认 圆弧
+        gEngage.Controls.Add(RowLabel("开放区域进刀类型", 12, ye));
+        gEngage.Controls.Add(_cmbOpenEntry);
+        ye += 40;
 
-        _txtHelixRadius = MakeText(430, y, 300, "5");
-        g.Controls.Add(RowLabel("螺旋半径 mm", 12, y));
-        g.Controls.Add(_txtHelixRadius);
-        y += 42;
+        _txtEngageHelixDiameter = MakeText(330, ye, 200, "90");
+        _cmbEngageHelixDiameterUnit = MakeUnitCombo(538, ye, 120, true);
+        gEngage.Controls.Add(RowLabel("螺旋直径", 12, ye));
+        gEngage.Controls.Add(_txtEngageHelixDiameter);
+        gEngage.Controls.Add(_cmbEngageHelixDiameterUnit);
+        ye += 40;
 
-        _txtHelixPitch = MakeText(430, y, 300, "5");
-        g.Controls.Add(RowLabel("螺旋螺距 mm/圈", 12, y));
-        g.Controls.Add(_txtHelixPitch);
-        y += 42;
+        _txtEngageRampAngle = MakeText(330, ye, 360, "15");
+        gEngage.Controls.Add(RowLabel("斜坡角 (°)", 12, ye));
+        gEngage.Controls.Add(_txtEngageRampAngle);
+        ye += 40;
 
-        _txtRampAngle = MakeText(430, y, 300, "30");
-        g.Controls.Add(RowLabel("斜进刀角度 °", 12, y));
-        g.Controls.Add(_txtRampAngle);
-        y += 42;
+        _txtEngageHeight = MakeText(330, ye, 360, "3");
+        gEngage.Controls.Add(RowLabel("高度 (mm)", 12, ye));
+        gEngage.Controls.Add(_txtEngageHeight);
+        ye += 40;
 
-        _txtArcRadius = MakeText(430, y, 300, "5");
-        g.Controls.Add(RowLabel("圆弧进刀半径 mm", 12, y));
-        g.Controls.Add(_txtArcRadius);
-        y += 42;
+        _cmbEngageHeightFrom = MakeCombo(330, ye, 200);
+        _cmbEngageHeightFrom.Items.AddRange(new object[] { "前一层", "当前层" });
+        _cmbEngageHeightFrom.SelectedIndex = 0;
+        gEngage.Controls.Add(RowLabel("高度起点", 12, ye));
+        gEngage.Controls.Add(_cmbEngageHeightFrom);
+        ye += 40;
 
-        _txtLeadIn = MakeText(430, y, 300, "5");
-        g.Controls.Add(RowLabel("线性进刀长度 mm", 12, y));
-        g.Controls.Add(_txtLeadIn);
-        y += 42;
+        _txtEngageArcRadius = MakeText(330, ye, 200, "50");
+        _cmbEngageArcRadiusUnit = MakeUnitCombo(538, ye, 120, true);
+        gEngage.Controls.Add(RowLabel("圆弧半径", 12, ye));
+        gEngage.Controls.Add(_txtEngageArcRadius);
+        gEngage.Controls.Add(_cmbEngageArcRadiusUnit);
+        ye += 40;
 
-        _txtPlungeFeed = MakeText(430, y, 300, "0");
-        g.Controls.Add(RowLabel("下刀进给 mm/min（0=沿用 NX）", 12, y));
-        g.Controls.Add(_txtPlungeFeed);
-        y += 42;
+        _txtEngageArcAngle = MakeText(330, ye, 360, "90");
+        gEngage.Controls.Add(RowLabel("圆弧角度 (°)", 12, ye));
+        gEngage.Controls.Add(_txtEngageArcAngle);
+        ye += 40;
 
-        _txtLeadFeed = MakeText(430, y, 300, "0");
-        g.Controls.Add(RowLabel("切入进给 mm/min（0=沿用 NX）", 12, y));
-        g.Controls.Add(_txtLeadFeed);
-        y += 50;
+        _txtEngageLeadLength = MakeText(330, ye, 200, "5");
+        _cmbEngageLeadLengthUnit = MakeUnitCombo(538, ye, 120, false);
+        gEngage.Controls.Add(RowLabel("开放线性长度", 12, ye));
+        gEngage.Controls.Add(_txtEngageLeadLength);
+        gEngage.Controls.Add(_cmbEngageLeadLengthUnit);
 
-        g.Controls.Add(new Label
+        // ================= 退刀 =================
+        var gRetract = Group("退刀", 0, 420, 720, 252, out int tr);
+        int yr = tr;
+
+        _cmbRetractType = MakeCombo(330, yr, 360);
+        _cmbRetractType.Items.AddRange(new object[] { "与进刀相同", "线性", "圆弧", "抬刀" });
+        _cmbRetractType.SelectedIndex = 0;
+        gRetract.Controls.Add(RowLabel("退刀类型", 12, yr));
+        gRetract.Controls.Add(_cmbRetractType);
+        yr += 40;
+
+        _cmbRetractFinalType = MakeCombo(330, yr, 360);
+        _cmbRetractFinalType.Items.AddRange(new object[] { "与退刀相同", "抬刀" });
+        _cmbRetractFinalType.SelectedIndex = 0;
+        gRetract.Controls.Add(RowLabel("最终退刀类型", 12, yr));
+        gRetract.Controls.Add(_cmbRetractFinalType);
+        yr += 40;
+
+        _txtRetractLength = MakeText(330, yr, 200, "5");
+        _cmbRetractLengthUnit = MakeUnitCombo(538, yr, 120, false);
+        gRetract.Controls.Add(RowLabel("线性退刀长度", 12, yr));
+        gRetract.Controls.Add(_txtRetractLength);
+        gRetract.Controls.Add(_cmbRetractLengthUnit);
+        yr += 40;
+
+        _txtRetractArcRadius = MakeText(330, yr, 200, "50");
+        _cmbRetractArcRadiusUnit = MakeUnitCombo(538, yr, 120, true);
+        gRetract.Controls.Add(RowLabel("圆弧退刀半径", 12, yr));
+        gRetract.Controls.Add(_txtRetractArcRadius);
+        gRetract.Controls.Add(_cmbRetractArcRadiusUnit);
+        yr += 40;
+
+        _txtRetractArcAngle = MakeText(330, yr, 360, "90");
+        gRetract.Controls.Add(RowLabel("圆弧退刀角度 (°)", 12, yr));
+        gRetract.Controls.Add(_txtRetractArcAngle);
+
+        // ================= 安全 / 进给 =================
+        var gSafe = Group("安全/进给", 0, 680, 720, 172, out int ts);
+        int ys = ts;
+
+        _txtSafeClearance = MakeText(330, ys, 360, "10");
+        gSafe.Controls.Add(RowLabel("安全高度 (mm)（最高切削层 Z + 该值）", 12, ys));
+        gSafe.Controls.Add(_txtSafeClearance);
+        ys += 40;
+
+        _txtPlungeFeed = MakeText(330, ys, 360, "0");
+        gSafe.Controls.Add(RowLabel("下刀进给 (mm/min，0=沿用 NX)", 12, ys));
+        gSafe.Controls.Add(_txtPlungeFeed);
+        ys += 40;
+
+        _txtLeadFeed = MakeText(330, ys, 360, "0");
+        gSafe.Controls.Add(RowLabel("切入进给 (mm/min，0=沿用 NX)", 12, ys));
+        gSafe.Controls.Add(_txtLeadFeed);
+
+        // 类型联动：切换时刷新相关字段 Enabled（初始也刷新一次）
+        _cmbClosedEntry.SelectedIndexChanged += (_, _) => UpdateNonCuttingEnabled();
+        _cmbOpenEntry.SelectedIndexChanged += (_, _) => UpdateNonCuttingEnabled();
+        _cmbRetractType.SelectedIndexChanged += (_, _) => UpdateNonCuttingEnabled();
+        _cmbRetractFinalType.SelectedIndexChanged += (_, _) => UpdateNonCuttingEnabled();
+
+        var tip = new Label
         {
-            Text = "非切削移动（全功能加工，v1.5）：\r\n" +
-                   "  · 封闭进刀：螺旋 / 插削 / 沿形状斜进刀；开放进刀：圆弧 / 线性；\r\n" +
-                   "  · 参数随进刀类型写入工序属性（TRT_PLAN_VERSION=2），进退刀轨迹已接入（v1.5）；\r\n" +
-                   "  · 安全高度 = 最高切削层 Z + 该值；进给 0 = 沿用 NX；v1 旧工序无版本属性，仍按 v1 生成。",
+            Text = "非切削移动（全功能加工，v3 NX 风格进退刀）：\r\n" +
+                   "  · 进刀：封闭区域只允许 与开放区域相同/螺旋/沿形状斜进刀/插削/无；开放区域只允许 与封闭区域相同/线性/线性-相对于切削/圆弧/无；\r\n" +
+                   "  · 退刀：与进刀相同/线性/圆弧/抬刀；最终退刀：与退刀相同/抬刀；\r\n" +
+                   "  · 单位「刀具%」按刀具直径百分比换算（写入属性为 TOOL_PERCENT），「mm」写入 MM；\r\n" +
+                   "  · 安全高度 = 最高切削层 Z + 该值；进给 0 = 沿用 NX；新工序写 TRT_PLAN_VERSION=3，旧字段/旧属性继续写以兼容 v2；\r\n" +
+                   "  · 灰显字段表示当前进退刀类型下不生效。",
             AutoSize = true,
-            MaximumSize = new Size(720, 0),
-            Location = new Point(12, y),
+            MaximumSize = new Size(700, 0),
+            Location = new Point(12, 860),
             ForeColor = Theme.TextMuted
-        });
+        };
 
-        page.Controls.Add(g);
+        page.Controls.Add(gEngage);
+        page.Controls.Add(gRetract);
+        page.Controls.Add(gSafe);
+        page.Controls.Add(tip);
+        UpdateNonCuttingEnabled();
         return page;
+    }
+
+    /// <summary>造一个只读下拉（DropDownList）</summary>
+    private static ComboBox MakeCombo(int x, int y, int w)
+    {
+        return new ComboBox
+        {
+            Location = new Point(x, y),
+            Size = new Size(w, 28),
+            DropDownStyle = ComboBoxStyle.DropDownList
+        };
+    }
+
+    /// <summary>造一个单位下拉：显示 "刀具%" / "mm"；percentFirst=true 时默认 刀具%，否则默认 mm</summary>
+    private static ComboBox MakeUnitCombo(int x, int y, int w, bool percentFirst)
+    {
+        var cmb = new ComboBox
+        {
+            Location = new Point(x, y + 1),
+            Size = new Size(w, 28),
+            DropDownStyle = ComboBoxStyle.DropDownList
+        };
+        cmb.Items.AddRange(percentFirst ? new object[] { "刀具%", "mm" } : new object[] { "mm", "刀具%" });
+        cmb.SelectedIndex = 0;
+        return cmb;
+    }
+
+    /// <summary>单位下拉选中项 → 契约属性值（"MM" / "TOOL_PERCENT"）</summary>
+    private static string UnitToAttr(ComboBox? cmb)
+    {
+        string s = cmb?.SelectedItem?.ToString() ?? "";
+        if (s == "mm" || s.Equals("MM", StringComparison.OrdinalIgnoreCase) || s == "毫米") return "MM";
+        if (s == "刀具%" || s == "%" || s == "TOOL_PERCENT") return "TOOL_PERCENT";
+        return "TOOL_PERCENT";
+    }
+
+    /// <summary>
+    /// 按当前选中的进刀 / 退刀类型启用或禁用相关字段（灰显=当前类型下不生效）。
+    /// 进刀：封闭/开放类型先解析「与开放区域相同 / 与封闭区域相同」得到有效类型；
+    ///   螺旋 → 螺旋直径/斜坡角/高度/高度起点；沿形状斜进刀 → 斜坡角/高度/高度起点；插削 → 高度/高度起点；
+    ///   圆弧 → 圆弧半径/圆弧角度/高度；线性、线性-相对于切削 → 开放线性长度/高度；无 → 不启用任何字段。
+    /// 退刀：线性 → 线性退刀长度；圆弧 → 圆弧退刀半径/圆弧退刀角度；与进刀相同、抬刀 → 退刀数值禁用。
+    /// </summary>
+    private void UpdateNonCuttingEnabled()
+    {
+        if (_cmbClosedEntry == null || _cmbOpenEntry == null || _cmbRetractType == null) return;
+
+        string closed = _cmbClosedEntry.SelectedItem?.ToString() ?? "螺旋";
+        string open = _cmbOpenEntry.SelectedItem?.ToString() ?? "圆弧";
+        string effClosed = closed == "与开放区域相同" ? open : closed;
+        string effOpen = open == "与封闭区域相同" ? closed : open;
+
+        bool effIn(params string[] kinds) => kinds.Contains(effClosed) || kinds.Contains(effOpen);
+
+        bool helix = effIn("螺旋");
+        bool ramp = effIn("螺旋", "沿形状斜进刀");
+        bool height = effIn("螺旋", "沿形状斜进刀", "插削", "圆弧", "线性", "线性-相对于切削");
+        bool arc = effIn("圆弧");
+        bool lead = effIn("线性", "线性-相对于切削");
+
+        SetCtrlEnabled(_txtEngageHelixDiameter, helix);
+        SetCtrlEnabled(_cmbEngageHelixDiameterUnit, helix);
+        SetCtrlEnabled(_txtEngageRampAngle, ramp);
+        SetCtrlEnabled(_txtEngageHeight, height);
+        SetCtrlEnabled(_cmbEngageHeightFrom, height);
+        SetCtrlEnabled(_txtEngageArcRadius, arc);
+        SetCtrlEnabled(_cmbEngageArcRadiusUnit, arc);
+        SetCtrlEnabled(_txtEngageArcAngle, arc);
+        SetCtrlEnabled(_txtEngageLeadLength, lead);
+        SetCtrlEnabled(_cmbEngageLeadLengthUnit, lead);
+
+        string retract = _cmbRetractType.SelectedItem?.ToString() ?? "与进刀相同";
+        bool retractLinear = retract == "线性";
+        bool retractArc = retract == "圆弧";
+        SetCtrlEnabled(_txtRetractLength, retractLinear);
+        SetCtrlEnabled(_cmbRetractLengthUnit, retractLinear);
+        SetCtrlEnabled(_txtRetractArcRadius, retractArc);
+        SetCtrlEnabled(_cmbRetractArcRadiusUnit, retractArc);
+        SetCtrlEnabled(_txtRetractArcAngle, retractArc);
+    }
+
+    private static void SetCtrlEnabled(Control? c, bool enabled)
+    {
+        if (c != null) c.Enabled = enabled;
     }
 
     /// <summary>选项页：加工类型（铣削 / 增材 / 焊接）</summary>
@@ -1464,15 +1624,28 @@ public sealed class OperationWindow : Form
             Z0 = ParseDecInRange(_txtZ0.Text, 0m, -10000m, 10000m),
             ZStep = ParseDecInRange(_txtZStep.Text, 1m, 0.001m, 1000m),
             ZCount = (int)ParseDecInRange(_txtZCount.Text, 1m, 1m, 1000m),
-            ClosedEntry = _cmbClosedEntry?.SelectedItem?.ToString() ?? "螺旋",
-            OpenEntry = _cmbOpenEntry?.SelectedItem?.ToString() ?? "圆弧",
-            // v1.5 进退刀参数：空/非法回退默认值；超范围夹到合法区间（不抛异常）
+            // v3 NX 风格进退刀（旧 ClosedEntry/OpenEntry/旧参数不再由界面赋值，保留 ToolpathSettings 默认值供旧属性 v2 兼容）
+            EngageClosed = _cmbClosedEntry?.SelectedItem?.ToString() ?? "螺旋",
+            EngageOpen = _cmbOpenEntry?.SelectedItem?.ToString() ?? "圆弧",
+            EngageHelixDiameter = ParseDecInRange(_txtEngageHelixDiameter?.Text, 90m, 0.01m, 10000m),
+            EngageHelixDiameterUnit = UnitToAttr(_cmbEngageHelixDiameterUnit),
+            EngageRampAngle = ParseDecInRange(_txtEngageRampAngle?.Text, 15m, 0.01m, 89.99m),
+            EngageHeight = ParseDecInRange(_txtEngageHeight?.Text, 3m, 0m, 10000m),
+            EngageHeightFrom = _cmbEngageHeightFrom?.SelectedItem?.ToString() ?? "前一层",
+            EngageArcRadius = ParseDecInRange(_txtEngageArcRadius?.Text, 50m, 0.01m, 10000m),
+            EngageArcRadiusUnit = UnitToAttr(_cmbEngageArcRadiusUnit),
+            EngageArcAngle = ParseDecInRange(_txtEngageArcAngle?.Text, 90m, 0.01m, 180m),
+            EngageLeadLength = ParseDecInRange(_txtEngageLeadLength?.Text, 5m, 0.01m, 10000m),
+            EngageLeadLengthUnit = UnitToAttr(_cmbEngageLeadLengthUnit),
+            RetractType = _cmbRetractType?.SelectedItem?.ToString() ?? "与进刀相同",
+            RetractFinalType = _cmbRetractFinalType?.SelectedItem?.ToString() ?? "与退刀相同",
+            RetractLength = ParseDecInRange(_txtRetractLength?.Text, 5m, 0.01m, 10000m),
+            RetractLengthUnit = UnitToAttr(_cmbRetractLengthUnit),
+            RetractArcRadius = ParseDecInRange(_txtRetractArcRadius?.Text, 50m, 0.01m, 10000m),
+            RetractArcRadiusUnit = UnitToAttr(_cmbRetractArcRadiusUnit),
+            RetractArcAngle = ParseDecInRange(_txtRetractArcAngle?.Text, 90m, 0.01m, 180m),
+            // 安全高度 / 进给：空/非法回退默认值；超范围夹到合法区间（不抛异常）
             SafeClearance = ParseDecInRange(_txtSafeClearance?.Text, 10m, 0.01m, 10000m),
-            HelixRadius = ParseDecInRange(_txtHelixRadius?.Text, 5m, 0.01m, 10000m),
-            HelixPitch = ParseDecInRange(_txtHelixPitch?.Text, 5m, 0.01m, 10000m),
-            RampAngleDeg = ParseDecInRange(_txtRampAngle?.Text, 30m, 0.01m, 89.99m),
-            ArcRadius = ParseDecInRange(_txtArcRadius?.Text, 5m, 0.01m, 10000m),
-            LeadInLength = ParseDecInRange(_txtLeadIn?.Text, 5m, 0.01m, 10000m),
             PlungeFeed = ParseDecInRange(_txtPlungeFeed?.Text, 0m, 0m, 1000000m),
             LeadFeed = ParseDecInRange(_txtLeadFeed?.Text, 0m, 0m, 1000000m),
             SpindleRpm = ParseDec(_txtRpm.Text, 3000),

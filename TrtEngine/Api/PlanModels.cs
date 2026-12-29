@@ -35,6 +35,50 @@ namespace TrtEngine
         Linear
     }
 
+    /// <summary>v3 NX 风格进刀类型（封闭/开放各自只允许对应子集）。</summary>
+    public enum EngageKind
+    {
+        SameAsOpen,          // 与开放区域相同（Closed 用）
+        SameAsClosed,        // 与封闭区域相同（Open 用）
+        None,                // 无
+        Helix,               // 螺旋（封闭）
+        RampOnShape,         // 沿形状斜进刀（封闭）
+        Plunge,              // 插削（封闭）
+        Linear,              // 线性（开放）
+        LinearRelativeToCut, // 线性-相对于切削（开放；v1 几何暂时与 Linear 相同）
+        Arc                  // 圆弧（开放）
+    }
+
+    /// <summary>v3 退刀类型（NX：与进刀相同 / 线性 / 圆弧 / 抬刀）。</summary>
+    public enum RetractKind
+    {
+        SameAsEngage,
+        Linear,
+        Arc,
+        Lift
+    }
+
+    /// <summary>v3 最终退刀类型（与退刀相同 / 抬刀）。</summary>
+    public enum FinalRetractKind
+    {
+        SameAsRetract,
+        Lift
+    }
+
+    /// <summary>v3 进刀高度起点。</summary>
+    public enum HeightFromKind
+    {
+        CurrentLayer,
+        PreviousLayer
+    }
+
+    /// <summary>v3 尺寸单位：mm 或 刀具直径百分比（%刀具）。</summary>
+    public enum ValueUnit
+    {
+        Millimeter,
+        ToolPercent
+    }
+
     public enum LayerMode
     {
         Absolute,
@@ -77,7 +121,7 @@ namespace TrtEngine
         Error
     }
 
-    /// <summary>规划请求（协议版本 1 = v1 兼容行为；2 = v1.5 安全移动/进退刀）。</summary>
+    /// <summary>规划请求（协议版本 1 = v1 兼容；2 = v1.5 安全移动/进退刀；3 = NX 风格进退刀）。</summary>
     public sealed class PlanRequest
     {
         public int SchemaVersion { get; set; } = 1;
@@ -147,6 +191,41 @@ namespace TrtEngine
 
         /// <summary>开放曲线线性进刀长度（mm，v1.5）。</summary>
         public double LeadInLength { get; set; } = 5.0;
+
+        /// <summary>v3（SchemaVersion=3）NX 风格进刀参数；v1/v2 不使用。</summary>
+        public EngageSpec Engage { get; set; } = new EngageSpec();
+
+        /// <summary>v3（SchemaVersion=3）NX 风格退刀参数；v1/v2 不使用。</summary>
+        public RetractSpec Retract { get; set; } = new RetractSpec();
+    }
+
+    /// <summary>v3 NX 风格进刀参数（默认值参考 NX 型腔铣截图）。</summary>
+    public sealed class EngageSpec
+    {
+        public EngageKind Closed { get; set; } = EngageKind.Helix;
+        public EngageKind Open { get; set; } = EngageKind.Arc;
+        public double HelixDiameter { get; set; } = 90.0;   // 默认 90% 刀具
+        public ValueUnit HelixDiameterUnit { get; set; } = ValueUnit.ToolPercent;
+        public double RampAngleDeg { get; set; } = 15.0;
+        public double Height { get; set; } = 3.0;            // mm，切削层上方开始进刀
+        public HeightFromKind HeightFrom { get; set; } = HeightFromKind.PreviousLayer;
+        public double ArcRadius { get; set; } = 50.0;        // 默认 50% 刀具
+        public ValueUnit ArcRadiusUnit { get; set; } = ValueUnit.ToolPercent;
+        public double ArcAngleDeg { get; set; } = 90.0;
+        public double LeadLength { get; set; } = 5.0;        // 开放线性长度
+        public ValueUnit LeadLengthUnit { get; set; } = ValueUnit.Millimeter;
+    }
+
+    /// <summary>v3 NX 风格退刀参数。</summary>
+    public sealed class RetractSpec
+    {
+        public RetractKind Type { get; set; } = RetractKind.SameAsEngage;
+        public FinalRetractKind FinalType { get; set; } = FinalRetractKind.SameAsRetract;
+        public double Length { get; set; } = 5.0;
+        public ValueUnit LengthUnit { get; set; } = ValueUnit.Millimeter;
+        public double ArcRadius { get; set; } = 50.0;
+        public ValueUnit ArcRadiusUnit { get; set; } = ValueUnit.ToolPercent;
+        public double ArcAngleDeg { get; set; } = 90.0;
     }
 
     public sealed class PlanOptions
