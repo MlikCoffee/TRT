@@ -729,6 +729,37 @@ internal static class OpCreate
         DisplayableObject? target = ResolveDisplayable(body, log);
         if (target == null) return;
 
+        // ---- 先判断 WORKPIECE 是否已经有这个部件几何 / 毛坯 ----
+        // 2026-12-29 用户实测：UI 创建工序时每次都会重新建一次毛坯并显示出来。
+        // UI 会把 WORKPIECE 的第一个实体作为 bodyTag 传进来，于是每次都走
+        // AssignBodyToGeometry → AssignBlank；这里如果没识别到已有毛坯，就会写自动块/打开显示。
+        // 先用已验证的只读读取（WorkpieceReader）判断：已有部件 + 已有毛坯、且用户没有手选
+        // 毛坯/检查体时，整个几何 builder 都不建、不 Commit，原样沿用（不改毛坯、不改显示）。
+        bool manualBlank = Convert.ToInt32(blankTag) != 0;
+        bool manualCheck = Convert.ToInt32(checkTag) != 0;
+        bool existingBlank = false;
+        string existingBlankKind = "";
+        try
+        {
+            WorkpieceInfo existing = WorkpieceReader.Read(Sess, setup, log);
+            bool alreadyInPart = false;
+            foreach (Body b in existing.Bodies)
+            {
+                if (Convert.ToInt32(b.Tag) == Convert.ToInt32(target.Tag)) { alreadyInPart = true; break; }
+            }
+            existingBlank = existing.HasBlank;
+            existingBlankKind = existing.BlankKind;
+            if (alreadyInPart && existingBlank && !manualBlank && !manualCheck)
+            {
+                log($"  沿用 WORKPIECE 已有部件几何与毛坯（{existingBlankKind}）；不重建几何/毛坯、不改显示。");
+                return;
+            }
+        }
+        catch (Exception ex)
+        {
+            log("  [警告] 读取 WORKPIECE 已有几何/毛坯失败（继续原流程）: " + ex.Message);
+        }
+
         object? builder = null;
         Func<object>[] factories =
         {
@@ -807,8 +838,16 @@ internal static class OpCreate
             log("  [警告] 赋几何失败: " + ex.Message);
         }
 
-        // 毛坯：型腔铣没有毛坯就没有材料可切，刀轨长度为 0
-        AssignBlank(setup, builder, blankTag, log);
+        // 毛坯：已有毛坯（且用户没手选新毛坯）就原样沿用，不重建、不改显示；
+        // 型腔铣没有毛坯就没有材料可切，刀轨长度为 0，只有确实没有毛坯时才走自动块。
+        if (existingBlank && !manualBlank)
+        {
+            log($"  毛坯: 沿用 WORKPIECE 已有毛坯（{existingBlankKind}）；不重建、不改显示");
+        }
+        else
+        {
+            AssignBlank(setup, builder, blankTag, log);
+        }
 
         // 检查体（避让几何）
         if (Convert.ToInt32(checkTag) != 0)
@@ -849,7 +888,7 @@ internal static class OpCreate
             // ---- 手动指定毛坯几何体 ----
             if (Convert.ToInt32(blankTag) != 0)
             {
-                blank.BlankToggleValue = true;
+                blank.BlankToggleValue = false;   // 默认隐藏毛坯，避免遮挡视图
 
                 TaggedObject? obj = null;
                 try { obj = Sess.GetObjectManager().GetTaggedObject(blankTag); }
@@ -865,14 +904,14 @@ internal static class OpCreate
             {
                 // 没手选毛坯：WORKPIECE 已有毛坯就沿用（用户已有部件+毛坯），
                 // 不要再用自动块把人家原来的毛坯覆盖掉。
-                if (!blank.BlankToggleValue) blank.BlankToggleValue = true;
+                // 也不要去动 BlankToggleValue：用户原来毛坯是显示还是隐藏，保持原样。
                 log($"  毛坯: 沿用 WORKPIECE 已有毛坯（{existingKind}" +
                     (existingCount > 0 ? $"，{existingCount} 个对象" : "") + "）");
                 return;
             }
 
             // ---- 自动块（只有手动、已有都没有时才建）----
-            blank.BlankToggleValue = true;
+            blank.BlankToggleValue = false;        // 默认隐藏毛坯，避免遮挡视图；BlankToggleValue 只是显示开关
             blank.BlankDefinitionType = GeometryGroup.BlankDefinitionTypes.AutoBlock;
 
             blank.AutoBlockOffsetPositiveX = margin;
@@ -882,7 +921,7 @@ internal static class OpCreate
             blank.AutoBlockOffsetPositiveZ = margin;
             blank.AutoBlockOffsetNegativeZ = 0;      // 底面不放，避免切空气
 
-            log($"  毛坯: 自动块，四周放 {margin}mm");
+            log($"  毛坯: 自动块，四周放 {margin}mm（默认隐藏）");
         }
         catch (Exception ex)
         {
@@ -928,7 +967,7 @@ internal static class OpCreate
                      .GetMethod("ReplaceRules", new[] { typeof(SelectionIntentRule[]), typeof(bool) })
                      ?.Invoke(collector, new object[] { new SelectionIntentRule[] { rule }, false });
 
-            log("  毛坯: 手动指定几何体");
+            log("  毛坯: 手动指定几何体（默认隐藏）");
             return true;
         }
         catch (Exception ex)

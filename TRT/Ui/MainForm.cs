@@ -456,6 +456,7 @@ public sealed partial class MainForm : Form
 
         SetBusy(true, $"NX 状态：请选择{label} ...");
         Log($"请在 NX 图形窗口中选择{label}{((isBoundary || isTrajectory) ? "（边/曲线）" : isFace ? "的面" : "（实体）")} ...");
+        FocusNxForPick();
 
         try
         {
@@ -552,6 +553,7 @@ public sealed partial class MainForm : Form
             SetBusy(false);
             lblStatus.Text = "NX 状态：已连接";
             lblStatus.ForeColor = Color.SeaGreen;
+            FocusTrTAfterPick();
         }
     }
 
@@ -572,6 +574,7 @@ public sealed partial class MainForm : Form
         bool absMode = _opWindow?.IsAbsoluteZMode ?? true;
         SetBusy(true, "NX 状态：请在 NX「点」对话框里选模型点 ...");
         Log("请在 NX「点」对话框里选一个模型点（下拉可选：自动判断点 / 端点 / 控制点 / 交点 / 圆心 / 象限点 / 曲线或边上的点 / 面上的点等）；点「确定」后回到 TRT，要再加一层就再点一次「选模型点」。");
+        FocusNxForPick();
 
         try
         {
@@ -608,6 +611,7 @@ public sealed partial class MainForm : Form
             SetBusy(false);
             lblStatus.Text = "NX 状态：已连接";
             lblStatus.ForeColor = Color.SeaGreen;
+            FocusTrTAfterPick();
         }
     }
 
@@ -1251,6 +1255,7 @@ public sealed partial class MainForm : Form
 
         SetBusy(true, body ? "NX 状态：请在 NX 窗口中选择实体 ..." : "NX 状态：请在 NX 窗口中选择面 ...");
         Log(body ? "请在 NX 图形窗口中选择一个实体 ..." : "请在 NX 图形窗口中选择加工面 ...");
+        FocusNxForPick();
 
         try
         {
@@ -1301,7 +1306,39 @@ public sealed partial class MainForm : Form
             SetBusy(false);
             lblStatus.Text = "NX 状态：已连接";
             lblStatus.ForeColor = Color.SeaGreen;
+            FocusTrTAfterPick();
         }
+    }
+
+    /// <summary>交互选择前把 NX 主窗口切到前台；找不到句柄只提示，不阻塞选择。</summary>
+    private void FocusNxForPick()
+    {
+        IntPtr nx = NxWindowFocus.FindNxMainWindow(NxRemoting.Port);
+        if (nx == IntPtr.Zero)
+        {
+            Log("  [提示] 找不到 NX 主窗口句柄，无法自动切到 NX；请手动点一下 NX 窗口。");
+            return;
+        }
+        NxWindowFocus.BringToFront(nx);
+    }
+
+    /// <summary>交互选择结束后把 TRT 的工序窗口（或主窗口）切回前台。</summary>
+    private void FocusTrTAfterPick()
+    {
+        try
+        {
+            if (_opWindow != null && _opWindow.Visible)
+            {
+                NxWindowFocus.BringToFront(_opWindow.Handle);
+                _opWindow.Activate();
+            }
+            else
+            {
+                NxWindowFocus.BringToFront(this.Handle);
+                Activate();
+            }
+        }
+        catch { }
     }
 
     // ================= 导入自定义刀轨 CLSF =================

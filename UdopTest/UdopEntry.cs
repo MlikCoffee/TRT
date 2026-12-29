@@ -661,10 +661,12 @@ namespace TrtUdopTest
 
         /// <summary>
         /// 把引擎 Motion 序列写成 UF Path：
-        ///   · 首点：result.Motions[0].Start 用 Linear（MotionTypeCut、feed 0/None）写成起刀点（沿用「首点 + 每段终点」结构）；
-        ///   · Rapid → CreateLinearMotion（MotionTypeRapid、feed 0/None）；
-        ///   · Linear → CreateLinearMotion（MotionTypeCut，写终点；Motion.Feed 有值→PerMinute，否则 0/None）；
-        ///   · Arc → CreateCircularMotion；Helix → CreateHelicalMotion（整段 start→end，feed 同上）；
+        ///   · 首点：result.Motions[0].Start 用 Linear（MotionType 同首条 Motion、feed 0/None）写成起刀点（沿用「首点 + 每段终点」结构）；
+        ///   · Rapid/Link → CreateLinearMotion（MotionTypeRapid、feed 0/None；Retract 走 MotionTypeRetract）；
+        ///   · Linear → CreateLinearMotion（按 Role 映射 MotionType，写终点；Motion.Feed 有值→PerMinute，否则 0/None）；
+        ///   · Arc → CreateCircularMotion；Helix → CreateHelicalMotion（整段 start→end，MotionType 按 Role，feed 同上）；
+        ///   · Role → UF MotionType（决定 NX 显示颜色）：Cut→Cut（蓝），Entry/Plunge→Engage（黄），
+        ///     Retract/Exit→Retract（粉），Link→Rapid（快移）；
         ///   · 未知 Type / 缺失或非法 ArcSpec → 抛明确异常 → 外层写错误日志并输出空刀轨，禁止静默降级为直线。
         /// </summary>
         private static bool WriteMotions(UFSession ufs, IntPtr pathPtr, PlanResult result, string logPath, int planVersion)
@@ -687,28 +689,30 @@ namespace TrtUdopTest
 
                 if (count > 0)
                 {
-                    // 起刀点：与 v1 一致，用 MotionTypeCut、feed 0/None 的 Linear 写入第一条 Motion 的 Start。
+                    // 起刀点：写入第一条 Motion 的 Start（MotionType 跟首条 Motion 走，feed 0/None）。
                     Motion first = result.Motions[0];
-                    WriteLinear(ufs, pathPtr, first.Start, first.ToolAxis, UFPath.MotionType.MotionTypeCut, null);
+                    WriteLinear(ufs, pathPtr, first.Start, first.ToolAxis, MapUfMotionType(first), null);
                 }
 
-                int rapidCount = 0, linearCount = 0, arcCount = 0, helixCount = 0;
+                int rapidCount = 0, linearCount = 0, arcCount = 0, helixCount = 0, engageCount = 0, retractCount = 0;
                 for (int i = 0; i < count; i++)
                 {
                     Motion m = result.Motions[i];
                     index = i;
                     desc = MotionDesc(m);
+                    if (m.Role == MotionRole.Entry || m.Role == MotionRole.Plunge) engageCount++;
+                    else if (m.Role == MotionRole.Retract || m.Role == MotionRole.Exit) retractCount++;
                     try
                     {
                         switch (m.Type)
                         {
                             case MotionType.Rapid:
                                 rapidCount++;
-                                WriteLinear(ufs, pathPtr, m.End, m.ToolAxis, UFPath.MotionType.MotionTypeRapid, null);
+                                WriteLinear(ufs, pathPtr, m.End, m.ToolAxis, MapUfMotionType(m), null);
                                 break;
                             case MotionType.Linear:
                                 linearCount++;
-                                WriteLinear(ufs, pathPtr, m.End, m.ToolAxis, UFPath.MotionType.MotionTypeCut, m.Feed);
+                                WriteLinear(ufs, pathPtr, m.End, m.ToolAxis, MapUfMotionType(m), m.Feed);
                                 break;
                             case MotionType.Arc:
                                 arcCount++;
@@ -741,11 +745,13 @@ namespace TrtUdopTest
                 else
                 {
                     LogBoth(logPath, tag + " UF Path 写入：" + count.ToString(CultureInfo.InvariantCulture)
-                        + " 条 Motion（首点 1 个起刀点 Linear Cut/0/None；Rapid " + rapidCount.ToString(CultureInfo.InvariantCulture)
+                        + " 条 Motion（首点 1 个起刀点 Linear（类型同首条 Motion）/0/None；Rapid " + rapidCount.ToString(CultureInfo.InvariantCulture)
                         + "，Linear " + linearCount.ToString(CultureInfo.InvariantCulture)
                         + "，Arc " + arcCount.ToString(CultureInfo.InvariantCulture)
                         + "，Helix " + helixCount.ToString(CultureInfo.InvariantCulture)
-                        + "；Rapid→MotionTypeRapid/0/None，Linear/Arc/Helix→MotionTypeCut，feed 有值→FeedUnitPerMinute/null→0/None）。");
+                        + "；Role→MotionType：Cut→Cut，Entry/Plunge→Engage（" + engageCount.ToString(CultureInfo.InvariantCulture)
+                        + "），Retract/Exit→Retract（" + retractCount.ToString(CultureInfo.InvariantCulture)
+                        + "），Link→Rapid；Rapid/Retract 无进给 0/None，其余 feed 有值→FeedUnitPerMinute/null→0/None）。");
                 }
                 return true;
             }
@@ -834,6 +840,29 @@ namespace TrtUdopTest
             }
         }
 
+        /// <summary>
+        /// 引擎 Motion.Role → UF Path MotionType（决定 NX 刀轨显示颜色，参照 NX 文档 PathDisplayColors/MotionType）：
+        ///   Cut → MotionTypeCut（蓝）；Entry/Plunge → MotionTypeEngage（黄）；
+        ///   Retract/Exit → MotionTypeRetract（粉）；Link → MotionTypeRapid（快移，红）。
+        /// </summary>
+        private static UFPath.MotionType MapUfMotionType(Motion m)
+        {
+            switch (m.Role)
+            {
+                case MotionRole.Cut:
+                    return UFPath.MotionType.MotionTypeCut;
+                case MotionRole.Entry:
+                case MotionRole.Plunge:
+                    return UFPath.MotionType.MotionTypeEngage;
+                case MotionRole.Retract:
+                case MotionRole.Exit:
+                    return UFPath.MotionType.MotionTypeRetract;
+            }
+            return m.Type == MotionType.Rapid
+                ? UFPath.MotionType.MotionTypeRapid
+                : UFPath.MotionType.MotionTypeCut;
+        }
+
         private static void WriteLinear(UFSession ufs, IntPtr pathPtr, Point3 p, Vec3 axis,
             UFPath.MotionType type, double? feed)
         {
@@ -884,7 +913,7 @@ namespace TrtUdopTest
                 cm.tolerance = arc.Tolerance;
                 cm.feed_value = feedValue;
                 cm.feed_unit = feedUnit;
-                cm.type = UFPath.MotionType.MotionTypeCut;
+                cm.type = MapUfMotionType(motion);
                 cm.material_side = UFPath.Side.SideLeft;   // 参考文章写法
                 cm.shape = arc.Clockwise ? UFPath.Shape.ShapeCircularCw : UFPath.Shape.ShapeCircularCcw;
                 ufs.Path.CreateCircularMotion(pathPtr, ref cm);
@@ -903,7 +932,7 @@ namespace TrtUdopTest
                 hm.times = Math.Abs(arc.SweepDeg) / 360.0;
                 hm.feed_value = feedValue;
                 hm.feed_unit = feedUnit;
-                hm.type = UFPath.MotionType.MotionTypeCut;
+                hm.type = MapUfMotionType(motion);
                 hm.material_side = UFPath.Side.SideLeft;   // 参考文章写法
                 hm.shape = arc.Clockwise ? UFPath.Shape.ShapeHelicalCw : UFPath.Shape.ShapeHelicalCcw;
                 ufs.Path.CreateHelicalMotion(pathPtr, ref hm);

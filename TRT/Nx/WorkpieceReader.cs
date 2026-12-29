@@ -175,8 +175,10 @@ internal static class WorkpieceReader
         if (blank.BlankDefinitionType == GeometryGroup.BlankDefinitionTypes.FromGeometry)
             return false;
 
-        // AutoBlock / 偏置 / IPW 等虚拟毛坯：BlankToggleValue=true 就算已有。
-        return blank.BlankToggleValue;
+        // AutoBlock / 偏置 / IPW / 外接圆柱 / 部件轮廓 / 凸包：BlankDefinitionType 不是 FromGeometry
+        // 就说明已经指定过虚拟毛坯。BlankToggleValue 只是“显示毛坯”的开关（TRT 新建后默认隐藏：
+        // BlankToggleValue=false），不能因为隐藏了就当成没有毛坯，否则每次创建工序都会重新建一遍。
+        return true;
     }
 
     private static void ReadMcs(CAMSetup setup, NCGroup wp, WorkpieceInfo info, Action<string>? log)
