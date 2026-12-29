@@ -77,7 +77,7 @@ namespace TrtEngine
         Error
     }
 
-    /// <summary>规划请求（v1：协议版本 1）。</summary>
+    /// <summary>规划请求（协议版本 1 = v1 兼容行为；2 = v1.5 安全移动/进退刀）。</summary>
     public sealed class PlanRequest
     {
         public int SchemaVersion { get; set; } = 1;
@@ -130,7 +130,23 @@ namespace TrtEngine
         public double? PlungeFeed { get; set; }
         public double? LeadFeed { get; set; }
 
+        /// <summary>安全高度：最高切削层 Z + SafeClearance（v1.5 使用，必须 &gt; 0）。</summary>
         public double SafeClearance { get; set; } = 10.0;
+
+        /// <summary>封闭曲线螺旋进刀半径（mm，v1.5）。</summary>
+        public double HelixRadius { get; set; } = 5.0;
+
+        /// <summary>封闭曲线螺旋进刀每圈 Z 下降量（mm/圈，正数，v1.5）。</summary>
+        public double HelixPitch { get; set; } = 5.0;
+
+        /// <summary>封闭曲线斜进刀角度（度，0 &lt; angle &lt; 90，v1.5）。</summary>
+        public double RampAngleDeg { get; set; } = 30.0;
+
+        /// <summary>开放曲线圆弧进刀半径（mm，v1.5）。</summary>
+        public double ArcRadius { get; set; } = 5.0;
+
+        /// <summary>开放曲线线性进刀长度（mm，v1.5）。</summary>
+        public double LeadInLength { get; set; } = 5.0;
     }
 
     public sealed class PlanOptions
@@ -160,6 +176,8 @@ namespace TrtEngine
         public bool Clockwise { get; set; }
         public double SweepDeg { get; set; }
         public double Pitch { get; set; }
+        /// <summary>圆弧/螺旋输出给宿主的弦高容差（mm）。</summary>
+        public double Tolerance { get; set; } = 0.01;
     }
 
     public sealed class MotionContext
@@ -188,6 +206,7 @@ namespace TrtEngine
         public int CurveCount { get; set; }
         public int CutMoveCount { get; set; }
         public int LinkMoveCount { get; set; }
+        public int RapidMoveCount { get; set; }
         public int MotionCount { get; set; }
         public double MinX { get; set; }
         public double MinY { get; set; }

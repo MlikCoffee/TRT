@@ -19,6 +19,7 @@ namespace TrtEngine
         {
             public string Id;
             public List<Point2> Points;
+            public bool Closed;
         }
 
         public PlanResult Plan(PlanRequest request, CancellationToken cancellationToken = default)
@@ -50,10 +51,10 @@ namespace TrtEngine
                 return Fail(diagnostics);
             }
 
-            if (request.SchemaVersion != 1)
+            if (request.SchemaVersion != 1 && request.SchemaVersion != 2)
             {
                 AddError(diagnostics, "TRT-E-INPUT-002",
-                    string.Format(CultureInfo.InvariantCulture, "SchemaVersion 必须为 1，实际为 {0}。", request.SchemaVersion));
+                    string.Format(CultureInfo.InvariantCulture, "SchemaVersion 必须为 1 或 2，实际为 {0}。", request.SchemaVersion));
             }
 
             if (request.Tool == null)
@@ -81,7 +82,7 @@ namespace TrtEngine
             }
             else
             {
-                ValidatePattern(request.Params, diagnostics);
+                ValidatePattern(request.Params, request.SchemaVersion, diagnostics);
             }
 
             var options = request.Options ?? new PlanOptions();
@@ -118,8 +119,8 @@ namespace TrtEngine
                 return Fail(diagnostics);
             }
 
-            // v1 没有安全连接策略；跨层直接连接必须显式允许。
-            if (layers.Count > 1 && !options.AllowDirectLinkAcrossLayers)
+            // v1 没有安全连接策略；跨层直接连接必须显式允许（v1.5 SchemaVersion=2 走安全策略）。
+            if (request.SchemaVersion == 1 && layers.Count > 1 && !options.AllowDirectLinkAcrossLayers)
             {
                 AddError(diagnostics, "TRT-E-LINK-001",
                     "存在跨层连接，但 AllowDirectLinkAcrossLayers=false；v1 没有安全连接策略。");
@@ -135,6 +136,11 @@ namespace TrtEngine
             {
                 AddError(diagnostics, "TRT-E-GEOM-002", "没有有效轨迹曲线。");
                 return Fail(diagnostics);
+            }
+
+            if (request.SchemaVersion == 2)
+            {
+                return PlanSafe(request, layers, curves, diagnostics, ct);
             }
 
             ct.ThrowIfCancellationRequested();
@@ -269,7 +275,7 @@ namespace TrtEngine
             }
         }
 
-        private static void ValidatePattern(MachiningParams parameters, List<PlanDiagnostic> diagnostics)
+        private static void ValidatePattern(MachiningParams parameters, int schemaVersion, List<PlanDiagnostic> diagnostics)
         {
             if (!Enum.IsDefined(typeof(PatternKind), parameters.Pattern))
             {
@@ -284,8 +290,9 @@ namespace TrtEngine
                         "v1 只支持 Pattern=CurveTrace，暂不支持 {0}。", parameters.Pattern));
             }
 
-            // v1 只做几何；进退刀/步距等参数接收但不生效，给 Info 说明。
-            if (parameters.ClosedEntry != EntryKind.None || parameters.OpenEntry != EntryKind.None)
+            // v1 只做几何；进退刀/步距等参数接收但不生效，给 Info 说明。v1.5 起进退刀生效。
+            if (schemaVersion == 1
+                && (parameters.ClosedEntry != EntryKind.None || parameters.OpenEntry != EntryKind.None))
             {
                 AddInfo(diagnostics, "TRT-I-ENTRY-001",
                     "v1 CurveTrace 不使用进退刀参数（ClosedEntry/OpenEntry 暂未生效）。");
@@ -443,7 +450,9 @@ namespace TrtEngine
                     continue;
                 }
 
-                result.Add(new ValidatedCurve { Id = id, Points = cleaned });
+                bool closed = curve.Closed
+                    || GeometryMath.Distance2(cleaned[0], cleaned[cleaned.Count - 1]) <= Math.Max(options.DuplicateToleranceMm, 1e-9);
+                result.Add(new ValidatedCurve { Id = id, Points = cleaned, Closed = closed });
             }
 
             if (fatal)
@@ -451,6 +460,479 @@ namespace TrtEngine
                 result.Clear();
             }
             return result;
+        }
+
+        private sealed class EntryPlan
+        {
+            public Point3 SafeStart;
+            public List<Motion> Motions = new List<Motion>();
+        }
+
+        private static void ValidateSafety(MachiningParams p, List<ValidatedCurve> curves,
+            List<PlanDiagnostic> diagnostics)
+        {
+            if (!GeometryMath.IsFinite(p.SafeClearance) || p.SafeClearance <= 0.0)
+            {
+                AddError(diagnostics, "TRT-E-SAFE-001", "SafeClearance 必须为大于 0 的有限值。");
+            }
+
+            bool hasClosed = curves.Exists(c => c.Closed);
+            bool hasOpen = curves.Exists(c => !c.Closed);
+
+            if (hasClosed)
+            {
+                if (p.ClosedEntry == EntryKind.Arc || p.ClosedEntry == EntryKind.Linear)
+                {
+                    AddError(diagnostics, "TRT-E-ENTRY-001", "封闭曲线不支持 Arc/Linear 进刀，请用 Helix/Plunge/Ramp。");
+                }
+                else if (p.ClosedEntry == EntryKind.Helix)
+                {
+                    if (!GeometryMath.IsFinite(p.HelixRadius) || p.HelixRadius <= 0.0)
+                    {
+                        AddError(diagnostics, "TRT-E-ENTRY-001", "HelixRadius 必须为大于 0 的有限值。");
+                    }
+                    if (!GeometryMath.IsFinite(p.HelixPitch) || p.HelixPitch <= 0.0)
+                    {
+                        AddError(diagnostics, "TRT-E-ENTRY-001", "HelixPitch 必须为大于 0 的有限值。");
+                    }
+                }
+                else if (p.ClosedEntry == EntryKind.Ramp)
+                {
+                    if (!GeometryMath.IsFinite(p.RampAngleDeg) || p.RampAngleDeg <= 0.0 || p.RampAngleDeg >= 90.0)
+                    {
+                        AddError(diagnostics, "TRT-E-ENTRY-001", "RampAngleDeg 必须在 (0, 90) 度内。");
+                    }
+                }
+                else if (p.ClosedEntry == EntryKind.None)
+                {
+                    AddInfo(diagnostics, "TRT-I-ENTRY-002", "封闭进刀未配置（None），按安全策略使用 Plunge。");
+                }
+            }
+
+            if (hasOpen)
+            {
+                if (p.OpenEntry == EntryKind.Helix || p.OpenEntry == EntryKind.Ramp)
+                {
+                    AddError(diagnostics, "TRT-E-ENTRY-001", "开放曲线不支持 Helix/Ramp 进刀，请用 Arc/Linear/Plunge。");
+                }
+                else if (p.OpenEntry == EntryKind.Arc)
+                {
+                    if (!GeometryMath.IsFinite(p.ArcRadius) || p.ArcRadius <= 0.0)
+                    {
+                        AddError(diagnostics, "TRT-E-ENTRY-001", "ArcRadius 必须为大于 0 的有限值。");
+                    }
+                }
+                else if (p.OpenEntry == EntryKind.Linear)
+                {
+                    if (!GeometryMath.IsFinite(p.LeadInLength) || p.LeadInLength <= 0.0)
+                    {
+                        AddError(diagnostics, "TRT-E-ENTRY-001", "LeadInLength 必须为大于 0 的有限值。");
+                    }
+                }
+                else if (p.OpenEntry == EntryKind.None)
+                {
+                    AddInfo(diagnostics, "TRT-I-ENTRY-002", "开放进刀未配置（None），按安全策略使用 Plunge。");
+                }
+            }
+        }
+
+        /// <summary>
+        /// v1.5 安全模式（SchemaVersion=2）：
+        ///   安全 Z = 最高层 Z + SafeClearance；每个 CutPath 前有 Entry/Plunge，后有垂直 Retract 到安全 Z；
+        ///   路径/层之间先 Retract，再 Rapid 到下一个 Entry 的安全起点；不再直接进给跨路径/跨层。
+        /// </summary>
+        private static PlanResult PlanSafe(PlanRequest request, List<double> layers, List<ValidatedCurve> curves,
+            List<PlanDiagnostic> diagnostics, CancellationToken ct)
+        {
+            MachiningParams p = request.Params;
+            PlanOptions options = request.Options ?? new PlanOptions();
+            ValidateSafety(p, curves, diagnostics);
+            if (HasErrors(diagnostics))
+            {
+                return Fail(diagnostics);
+            }
+
+            int pathCount = layers.Count * curves.Count;
+            long cutMoveCount = 0;
+            for (int i = 0; i < curves.Count; i++)
+            {
+                cutMoveCount += (long)(curves[i].Points.Count - 1) * layers.Count;
+            }
+            // 每个 CutPath 最多 2 条 Entry/Plunge + 1 条 Retract；路径之间最多 1 条 Rapid。
+            long upperBound = cutMoveCount + (long)pathCount * 3L + Math.Max(0, pathCount - 1);
+            if (upperBound > options.MaxMotions)
+            {
+                AddError(diagnostics, "TRT-E-LIMIT-001",
+                    string.Format(CultureInfo.InvariantCulture,
+                        "运动数上界 {0} 超过 MaxMotions={1}。", upperBound, options.MaxMotions));
+                return Fail(diagnostics);
+            }
+
+            double maxLayerZ = layers[0];
+            for (int i = 1; i < layers.Count; i++)
+            {
+                if (layers[i] > maxLayerZ) maxLayerZ = layers[i];
+            }
+            double safeZ = maxLayerZ + p.SafeClearance;
+
+            var motions = new List<Motion>((int)Math.Min(upperBound, int.MaxValue));
+            int sequence = 0;
+            int pathIndex = 0;
+            Point3? current = null;
+
+            for (int layerIndex = 0; layerIndex < layers.Count; layerIndex++)
+            {
+                ct.ThrowIfCancellationRequested();
+                double z = layers[layerIndex];
+                for (int curveIndex = 0; curveIndex < curves.Count; curveIndex++)
+                {
+                    ValidatedCurve curve = curves[curveIndex];
+                    EntryPlan entry = BuildEntry(curve, z, safeZ, p, layerIndex, pathIndex, ref sequence);
+
+                    if (current.HasValue
+                        && GeometryMath.Distance3(current.Value, entry.SafeStart) > ContinuityTolerance)
+                    {
+                        motions.Add(new Motion
+                        {
+                            Type = MotionType.Rapid,
+                            Role = MotionRole.Link,
+                            Start = current.Value,
+                            End = entry.SafeStart,
+                            ToolAxis = Vec3.UnitZ,
+                            Feed = null,
+                            Context = NextContext(ref sequence, layerIndex, -1, null)
+                        });
+                    }
+
+                    motions.AddRange(entry.Motions);
+
+                    Point3 cutEnd = new Point3(curve.Points[0].X, curve.Points[0].Y, z);
+                    for (int pointIndex = 0; pointIndex < curve.Points.Count - 1; pointIndex++)
+                    {
+                        var start = new Point3(curve.Points[pointIndex].X, curve.Points[pointIndex].Y, z);
+                        var end = new Point3(curve.Points[pointIndex + 1].X, curve.Points[pointIndex + 1].Y, z);
+                        motions.Add(new Motion
+                        {
+                            Type = MotionType.Linear,
+                            Role = MotionRole.Cut,
+                            Start = start,
+                            End = end,
+                            ToolAxis = Vec3.UnitZ,
+                            Feed = p.CutFeed,
+                            Context = NextContext(ref sequence, layerIndex, pathIndex, curve.Id)
+                        });
+                        cutEnd = end;
+                    }
+
+                    var retractEnd = new Point3(cutEnd.X, cutEnd.Y, safeZ);
+                    motions.Add(new Motion
+                    {
+                        Type = MotionType.Rapid,
+                        Role = MotionRole.Retract,
+                        Start = cutEnd,
+                        End = retractEnd,
+                        ToolAxis = Vec3.UnitZ,
+                        Feed = null,
+                        Context = NextContext(ref sequence, layerIndex, pathIndex, curve.Id)
+                    });
+
+                    current = retractEnd;
+                    pathIndex++;
+                }
+            }
+
+            for (int i = 0; i < motions.Count; i++)
+            {
+                motions[i].Context.Sequence = i;
+            }
+
+            if (!VerifyMotions(motions, layers, diagnostics))
+            {
+                return Fail(diagnostics);
+            }
+
+            var metrics = BuildMetrics(motions, layers.Count, curves.Count);
+            double cutLength = 0.0, linkLength = 0.0, rapidLength = 0.0, totalLength = 0.0;
+            int cutMoves = 0, linkMoves = 0, rapidMoves = 0;
+            foreach (Motion motion in motions)
+            {
+                double len = MotionLength(motion);
+                totalLength += len;
+                if (motion.Role == MotionRole.Cut)
+                {
+                    cutLength += len;
+                    cutMoves++;
+                }
+                else if (motion.Type == MotionType.Rapid)
+                {
+                    rapidLength += len;
+                    rapidMoves++;
+                }
+                else
+                {
+                    linkLength += len;
+                    linkMoves++;
+                }
+            }
+            metrics.CutLength = cutLength;
+            metrics.LinkLength = linkLength;
+            metrics.RapidLength = rapidLength;
+            metrics.TotalLength = totalLength;
+            metrics.LayerCount = layers.Count;
+            metrics.CurveCount = curves.Count;
+            metrics.CutMoveCount = cutMoves;
+            metrics.LinkMoveCount = linkMoves;
+            metrics.RapidMoveCount = rapidMoves;
+            metrics.MotionCount = motions.Count;
+
+            AddWarning(diagnostics, "TRT-W-SAFETY-002",
+                "v1.5 已启用安全高度/抬刀/进退刀，但引擎未做毛坯、夹具碰撞和过切校验；上机前仍须 NX 仿真/试切确认。");
+
+            return new PlanResult
+            {
+                Success = true,
+                Motions = motions.ToArray(),
+                Metrics = metrics,
+                Diagnostics = diagnostics.ToArray()
+            };
+        }
+
+        private static EntryPlan BuildEntry(ValidatedCurve curve, double z, double safeZ, MachiningParams p,
+            int layerIndex, int pathIndex, ref int sequence)
+        {
+            var plan = new EntryPlan();
+            Point2 p0 = curve.Points[0];
+            Point2 p1 = curve.Points[1];
+            double dx = p1.X - p0.X;
+            double dy = p1.Y - p0.Y;
+            double segmentLength = Math.Sqrt(dx * dx + dy * dy);
+            double ux = dx / segmentLength;
+            double uy = dy / segmentLength;
+            var first = new Point3(p0.X, p0.Y, z);
+            EntryKind kind = curve.Closed ? p.ClosedEntry : p.OpenEntry;
+            if (kind == EntryKind.None) kind = EntryKind.Plunge;
+
+            if (kind == EntryKind.Helix && curve.Closed)
+            {
+                // 从安全 Z 以螺旋方式下到首点；圆心在首点 +X 半径处，逆时针，结束在首点。
+                double radius = p.HelixRadius;
+                double height = safeZ - z;
+                double turns = height / p.HelixPitch;
+                double sweepDeg = turns * 360.0;
+                double cx = p0.X + radius;
+                double cy = p0.Y;
+                double thetaEnd = Math.PI;
+                double thetaStart = thetaEnd - sweepDeg * Math.PI / 180.0;
+                double sx = cx + radius * Math.Cos(thetaStart);
+                double sy = cy + radius * Math.Sin(thetaStart);
+                var start = new Point3(sx, sy, safeZ);
+                plan.SafeStart = start;
+                plan.Motions.Add(new Motion
+                {
+                    Type = MotionType.Helix,
+                    Role = MotionRole.Entry,
+                    Start = start,
+                    End = first,
+                    ToolAxis = Vec3.UnitZ,
+                    Feed = p.LeadFeed,
+                    Arc = new ArcSpec
+                    {
+                        Center = new Point3(cx, cy, z),
+                        Radius = radius,
+                        Clockwise = false,
+                        SweepDeg = sweepDeg,
+                        Pitch = -p.HelixPitch,
+                        Tolerance = 0.01
+                    },
+                    Context = NextContext(ref sequence, layerIndex, pathIndex, curve.Id)
+                });
+                return plan;
+            }
+
+            if (kind == EntryKind.Ramp && curve.Closed)
+            {
+                double angleRad = p.RampAngleDeg * Math.PI / 180.0;
+                double horizontal = (safeZ - z) / Math.Tan(angleRad);
+                var start = new Point3(p0.X - ux * horizontal, p0.Y - uy * horizontal, safeZ);
+                plan.SafeStart = start;
+                plan.Motions.Add(new Motion
+                {
+                    Type = MotionType.Linear,
+                    Role = MotionRole.Entry,
+                    Start = start,
+                    End = first,
+                    ToolAxis = Vec3.UnitZ,
+                    Feed = p.LeadFeed,
+                    Context = NextContext(ref sequence, layerIndex, pathIndex, curve.Id)
+                });
+                return plan;
+            }
+
+            if (kind == EntryKind.Arc && !curve.Closed)
+            {
+                double radius = p.ArcRadius;
+                double nx = -uy;
+                double ny = ux;
+                double cx = p0.X + nx * radius;
+                double cy = p0.Y + ny * radius;
+                double sx = p0.X - ux * radius + nx * radius;
+                double sy = p0.Y - uy * radius + ny * radius;
+                var safeStart = new Point3(sx, sy, safeZ);
+                var leadStart = new Point3(sx, sy, z);
+                plan.SafeStart = safeStart;
+                plan.Motions.Add(new Motion
+                {
+                    Type = MotionType.Linear,
+                    Role = MotionRole.Plunge,
+                    Start = safeStart,
+                    End = leadStart,
+                    ToolAxis = Vec3.UnitZ,
+                    Feed = p.PlungeFeed,
+                    Context = NextContext(ref sequence, layerIndex, pathIndex, curve.Id)
+                });
+                plan.Motions.Add(new Motion
+                {
+                    Type = MotionType.Arc,
+                    Role = MotionRole.Entry,
+                    Start = leadStart,
+                    End = first,
+                    ToolAxis = Vec3.UnitZ,
+                    Feed = p.LeadFeed,
+                    Arc = new ArcSpec
+                    {
+                        Center = new Point3(cx, cy, z),
+                        Radius = radius,
+                        Clockwise = false,
+                        SweepDeg = 90.0,
+                        Pitch = 0.0,
+                        Tolerance = 0.01
+                    },
+                    Context = NextContext(ref sequence, layerIndex, pathIndex, curve.Id)
+                });
+                return plan;
+            }
+
+            if (kind == EntryKind.Linear && !curve.Closed)
+            {
+                var safeStart = new Point3(p0.X - ux * p.LeadInLength, p0.Y - uy * p.LeadInLength, safeZ);
+                var leadStart = new Point3(safeStart.X, safeStart.Y, z);
+                plan.SafeStart = safeStart;
+                plan.Motions.Add(new Motion
+                {
+                    Type = MotionType.Linear,
+                    Role = MotionRole.Plunge,
+                    Start = safeStart,
+                    End = leadStart,
+                    ToolAxis = Vec3.UnitZ,
+                    Feed = p.PlungeFeed,
+                    Context = NextContext(ref sequence, layerIndex, pathIndex, curve.Id)
+                });
+                plan.Motions.Add(new Motion
+                {
+                    Type = MotionType.Linear,
+                    Role = MotionRole.Entry,
+                    Start = leadStart,
+                    End = first,
+                    ToolAxis = Vec3.UnitZ,
+                    Feed = p.LeadFeed,
+                    Context = NextContext(ref sequence, layerIndex, pathIndex, curve.Id)
+                });
+                return plan;
+            }
+
+            // Plunge（也用于 None/未知组合的最终兜底；非法组合已在 ValidateSafety 拦截）。
+            var plungeStart = new Point3(p0.X, p0.Y, safeZ);
+            plan.SafeStart = plungeStart;
+            plan.Motions.Add(new Motion
+            {
+                Type = MotionType.Linear,
+                Role = MotionRole.Plunge,
+                Start = plungeStart,
+                End = first,
+                ToolAxis = Vec3.UnitZ,
+                Feed = p.PlungeFeed,
+                Context = NextContext(ref sequence, layerIndex, pathIndex, curve.Id)
+            });
+            return plan;
+        }
+
+        private static MotionContext NextContext(ref int sequence, int layerIndex, int pathIndex, string curveId)
+        {
+            return new MotionContext
+            {
+                Sequence = sequence++,
+                LayerIndex = layerIndex,
+                PathIndex = pathIndex,
+                CurveId = curveId
+            };
+        }
+
+        private static double MotionLength(Motion motion)
+        {
+            if ((motion.Type == MotionType.Arc || motion.Type == MotionType.Helix) && motion.Arc != null)
+            {
+                double arcLength = motion.Arc.Radius * Math.Abs(motion.Arc.SweepDeg) * Math.PI / 180.0;
+                if (motion.Type == MotionType.Helix)
+                {
+                    double dz = motion.End.Z - motion.Start.Z;
+                    return Math.Sqrt(arcLength * arcLength + dz * dz);
+                }
+                return arcLength;
+            }
+            return GeometryMath.Distance3(motion.Start, motion.End);
+        }
+
+        private static bool ValidateArcMotion(Motion motion, int index, List<PlanDiagnostic> diagnostics)
+        {
+            ArcSpec arc = motion.Arc;
+            if (arc == null)
+            {
+                AddError(diagnostics, "TRT-E-VERIFY-001",
+                    string.Format(CultureInfo.InvariantCulture, "第 {0} 条 Arc/Helix 运动缺少 ArcSpec。", index));
+                return false;
+            }
+            if (!arc.Center.IsFinite || !GeometryMath.IsFinite(arc.Radius) || arc.Radius <= 0.0
+                || !GeometryMath.IsFinite(arc.SweepDeg) || arc.SweepDeg <= 0.0
+                || !GeometryMath.IsFinite(arc.Pitch)
+                || !GeometryMath.IsFinite(arc.Tolerance) || arc.Tolerance < 0.0)
+            {
+                AddError(diagnostics, "TRT-E-VERIFY-001",
+                    string.Format(CultureInfo.InvariantCulture, "第 {0} 条运动的圆弧/螺旋参数无效。", index));
+                return false;
+            }
+
+            double rStart = Math.Sqrt(
+                Math.Pow(motion.Start.X - arc.Center.X, 2) + Math.Pow(motion.Start.Y - arc.Center.Y, 2));
+            double rEnd = Math.Sqrt(
+                Math.Pow(motion.End.X - arc.Center.X, 2) + Math.Pow(motion.End.Y - arc.Center.Y, 2));
+            if (Math.Abs(rStart - arc.Radius) > 1e-4 || Math.Abs(rEnd - arc.Radius) > 1e-4)
+            {
+                AddError(diagnostics, "TRT-E-VERIFY-001",
+                    string.Format(CultureInfo.InvariantCulture, "第 {0} 条运动的圆弧半径与起终点不一致。", index));
+                return false;
+            }
+
+            if (motion.Type == MotionType.Arc)
+            {
+                if (Math.Abs(motion.Start.Z - motion.End.Z) > 1e-6)
+                {
+                    AddError(diagnostics, "TRT-E-VERIFY-001",
+                        string.Format(CultureInfo.InvariantCulture, "第 {0} 条圆弧运动起终点 Z 不一致。", index));
+                    return false;
+                }
+            }
+            else
+            {
+                double turns = arc.SweepDeg / 360.0;
+                double dz = motion.End.Z - motion.Start.Z;
+                if (Math.Abs(dz - arc.Pitch * turns) > 1e-4)
+                {
+                    AddError(diagnostics, "TRT-E-VERIFY-001",
+                        string.Format(CultureInfo.InvariantCulture, "第 {0} 条螺旋运动的 Z 下降量与螺距/圈数不一致。", index));
+                    return false;
+                }
+            }
+            return true;
         }
 
         private static bool VerifyMotions(
@@ -462,13 +944,6 @@ namespace TrtEngine
             for (int i = 0; i < motions.Count; i++)
             {
                 Motion motion = motions[i];
-                if (motion.Type != MotionType.Linear)
-                {
-                    AddError(diagnostics, "TRT-E-VERIFY-001",
-                        string.Format(CultureInfo.InvariantCulture, "第 {0} 条运动不是 Linear。", i));
-                    ok = false;
-                    continue;
-                }
                 if (!motion.Start.IsFinite || !motion.End.IsFinite)
                 {
                     AddError(diagnostics, "TRT-E-VERIFY-001",
@@ -486,8 +961,31 @@ namespace TrtEngine
                     ok = false;
                     continue;
                 }
+                if (motion.Type == MotionType.Arc || motion.Type == MotionType.Helix)
+                {
+                    if (!ValidateArcMotion(motion, i, diagnostics)) ok = false;
+                }
+                else if (motion.Type != MotionType.Linear && motion.Type != MotionType.Rapid)
+                {
+                    AddError(diagnostics, "TRT-E-VERIFY-001",
+                        string.Format(CultureInfo.InvariantCulture, "第 {0} 条运动的类型无效。", i));
+                    ok = false;
+                }
+                if (motion.Feed.HasValue
+                    && (!GeometryMath.IsFinite(motion.Feed.Value) || motion.Feed.Value < 0.0))
+                {
+                    AddError(diagnostics, "TRT-E-VERIFY-001",
+                        string.Format(CultureInfo.InvariantCulture, "第 {0} 条运动的进给无效。", i));
+                    ok = false;
+                }
                 if (motion.Role == MotionRole.Cut)
                 {
+                    if (motion.Type != MotionType.Linear)
+                    {
+                        AddError(diagnostics, "TRT-E-VERIFY-001",
+                            string.Format(CultureInfo.InvariantCulture, "第 {0} 条切削运动不是 Linear。", i));
+                        ok = false;
+                    }
                     double z = layers[motion.Context.LayerIndex];
                     if (Math.Abs(motion.Start.Z - z) > ContinuityTolerance
                         || Math.Abs(motion.End.Z - z) > ContinuityTolerance)

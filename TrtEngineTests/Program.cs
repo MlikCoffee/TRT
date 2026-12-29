@@ -38,6 +38,13 @@ namespace TrtEngineTests
                 Run("NullRequest", TestNullRequest);
                 Run("InvalidTool", TestInvalidTool);
                 Run("DeterminismAndCulture", TestDeterminismAndCulture);
+                Run("SafeSingleOpenArc", TestSafeSingleOpenArc);
+                Run("SafeTwoCurvesLinear", TestSafeTwoCurvesLinear);
+                Run("SafeTwoLayersPlunge", TestSafeTwoLayersPlunge);
+                Run("SafeClosedPlunge", TestSafeClosedPlunge);
+                Run("SafeClosedHelix", TestSafeClosedHelix);
+                Run("SafeClosedRamp", TestSafeClosedRamp);
+                Run("SafeInvalidEntryParams", TestSafeInvalidEntryParams);
             }
             finally
             {
@@ -405,6 +412,234 @@ namespace TrtEngineTests
         }
 
         // ------------------------------------------------------------------
+        // v1.5 safe moves / entry-exit (SchemaVersion = 2)
+        // ------------------------------------------------------------------
+
+        private static void TestSafeSingleOpenArc()
+        {
+            PlanRequest request = SafeRequest(Curve("c0", P(105, 105), P(105, -5)));
+            PlanResult r = new TrtPlanner().Plan(request);
+
+            double arcLength = Math.PI * 5.0 / 2.0;
+            AssertTrue(r.Success, "expected success");
+            AssertEqual(4, r.Motions.Count, "motions");
+            AssertEqual(1, r.Metrics.CutMoveCount, "cut count");
+            AssertEqual(2, r.Metrics.LinkMoveCount, "link count");
+            AssertEqual(1, r.Metrics.RapidMoveCount, "rapid count");
+            AssertNear(110.0, r.Metrics.CutLength, 1e-9, "cut");
+            AssertNear(10.0 + arcLength, r.Metrics.LinkLength, 1e-9, "link");
+            AssertNear(10.0, r.Metrics.RapidLength, 1e-9, "rapid");
+            AssertNear(130.0 + arcLength, r.Metrics.TotalLength, 1e-9, "total");
+
+            Motion plunge = r.Motions[0];
+            AssertEqual(MotionType.Linear, plunge.Type, "plunge type");
+            AssertEqual(MotionRole.Plunge, plunge.Role, "plunge role");
+            AssertNear(110.0, plunge.Start.X, 1e-9, "plunge start x");
+            AssertNear(110.0, plunge.Start.Y, 1e-9, "plunge start y");
+            AssertNear(10.0, plunge.Start.Z, 1e-9, "plunge start z");
+            AssertNear(0.0, plunge.End.Z, 1e-9, "plunge end z");
+
+            Motion arc = r.Motions[1];
+            AssertEqual(MotionType.Arc, arc.Type, "arc type");
+            AssertEqual(MotionRole.Entry, arc.Role, "arc role");
+            AssertEqual(false, arc.Arc.Clockwise, "arc direction");
+            AssertNear(5.0, arc.Arc.Radius, 1e-9, "arc radius");
+            AssertNear(90.0, arc.Arc.SweepDeg, 1e-9, "arc sweep");
+            AssertNear(110.0, arc.Arc.Center.X, 1e-9, "arc center x");
+            AssertNear(105.0, arc.Arc.Center.Y, 1e-9, "arc center y");
+            AssertNear(105.0, arc.End.X, 1e-9, "arc end x");
+            AssertNear(105.0, arc.End.Y, 1e-9, "arc end y");
+
+            AssertEqual(MotionRole.Cut, r.Motions[2].Role, "cut role");
+            AssertEqual(MotionType.Rapid, r.Motions[3].Type, "retract type");
+            AssertEqual(MotionRole.Retract, r.Motions[3].Role, "retract role");
+            AssertNear(10.0, r.Motions[3].End.Z, 1e-9, "retract end z");
+            AssertContinuity(r);
+            AssertTrue(HasCode(r, "TRT-W-SAFETY-002"), "safe warning");
+            AssertFalse(HasCode(r, "TRT-W-SAFETY-001"), "v1 warning not present");
+        }
+
+        private static void TestSafeTwoCurvesLinear()
+        {
+            PlanRequest request = SafeRequest(
+                Curve("c0", P(105, 105), P(105, -5)),
+                Curve("c1", P(-5, 105), P(-5, -5)));
+            request.Params.OpenEntry = EntryKind.Linear;
+            request.Params.PlungeFeed = 100.0;
+            request.Params.LeadFeed = 300.0;
+            request.Params.CutFeed = 500.0;
+            PlanResult r = new TrtPlanner().Plan(request);
+
+            double rapidLink = Math.Sqrt(110.0 * 110.0 + 115.0 * 115.0);
+            AssertTrue(r.Success, "expected success: " + DiagText(r));
+            AssertEqual(9, r.Motions.Count, "motions");
+            AssertEqual(2, r.Metrics.CutMoveCount, "cut count");
+            AssertEqual(4, r.Metrics.LinkMoveCount, "link count");
+            AssertEqual(3, r.Metrics.RapidMoveCount, "rapid count");
+            AssertNear(220.0, r.Metrics.CutLength, 1e-9, "cut");
+            AssertNear(30.0, r.Metrics.LinkLength, 1e-9, "link");
+            AssertNear(20.0 + rapidLink, r.Metrics.RapidLength, 1e-9, "rapid");
+            AssertNear(250.0 + 20.0 + rapidLink, r.Metrics.TotalLength, 1e-9, "total");
+
+            AssertEqual(MotionRole.Plunge, r.Motions[0].Role, "c0 plunge");
+            AssertEqual(MotionRole.Entry, r.Motions[1].Role, "c0 entry");
+            AssertEqual(MotionRole.Cut, r.Motions[2].Role, "c0 cut");
+            AssertEqual(MotionRole.Retract, r.Motions[3].Role, "c0 retract");
+            AssertNear(100.0, (double)r.Motions[0].Feed, 1e-9, "plunge feed");
+            AssertNear(300.0, (double)r.Motions[1].Feed, 1e-9, "lead feed");
+            AssertNear(500.0, (double)r.Motions[2].Feed, 1e-9, "cut feed");
+            AssertFalse(r.Motions[3].Feed.HasValue, "retract feed null");
+
+            Motion link = r.Motions[4];
+            AssertEqual(MotionType.Rapid, link.Type, "link type");
+            AssertEqual(MotionRole.Link, link.Role, "link role");
+            AssertNear(10.0, link.Start.Z, 1e-9, "link start z");
+            AssertNear(10.0, link.End.Z, 1e-9, "link end z");
+            AssertNear(-5.0, link.End.X, 1e-9, "link end x");
+            AssertNear(110.0, link.End.Y, 1e-9, "link end y");
+            AssertNear(rapidLink, Math.Sqrt(
+                Math.Pow(link.End.X - link.Start.X, 2) + Math.Pow(link.End.Y - link.Start.Y, 2)), 1e-9, "link length");
+
+            AssertEqual(MotionRole.Cut, r.Motions[7].Role, "c1 cut");
+            AssertEqual(MotionRole.Retract, r.Motions[8].Role, "c1 retract");
+            AssertContinuity(r);
+        }
+
+        private static void TestSafeTwoLayersPlunge()
+        {
+            PlanRequest request = SafeRequest(Curve("c0", P(105, 105), P(105, -5)));
+            request.Layers = Abs(0, -2);
+            request.Params.OpenEntry = EntryKind.Plunge;
+            PlanResult r = new TrtPlanner().Plan(request);
+
+            AssertTrue(r.Success, "expected success: " + DiagText(r));
+            AssertEqual(7, r.Motions.Count, "motions");
+            AssertEqual(2, r.Metrics.CutMoveCount, "cut count");
+            AssertEqual(2, r.Metrics.LinkMoveCount, "link count");
+            AssertEqual(3, r.Metrics.RapidMoveCount, "rapid count");
+            AssertNear(220.0, r.Metrics.CutLength, 1e-9, "cut");
+            AssertNear(22.0, r.Metrics.LinkLength, 1e-9, "link");
+            AssertNear(132.0, r.Metrics.RapidLength, 1e-9, "rapid");
+            AssertNear(374.0, r.Metrics.TotalLength, 1e-9, "total");
+
+            AssertEqual(MotionRole.Retract, r.Motions[2].Role, "layer0 retract");
+            AssertNear(10.0, r.Motions[2].End.Z, 1e-9, "safe z");
+            AssertEqual(MotionType.Rapid, r.Motions[3].Type, "layer link type");
+            AssertEqual(MotionRole.Link, r.Motions[3].Role, "layer link role");
+            AssertNear(10.0, r.Motions[3].Start.Z, 1e-9, "layer link start z");
+            AssertNear(10.0, r.Motions[3].End.Z, 1e-9, "layer link end z");
+            AssertEqual(MotionRole.Plunge, r.Motions[4].Role, "layer1 plunge");
+            AssertNear(12.0, Math.Abs(r.Motions[4].End.Z - r.Motions[4].Start.Z), 1e-9, "layer1 plunge length");
+            AssertEqual(MotionRole.Retract, r.Motions[6].Role, "layer1 retract");
+            AssertNear(10.0, r.Motions[6].End.Z, 1e-9, "final safe z");
+            AssertContinuity(r);
+        }
+
+        private static void TestSafeClosedPlunge()
+        {
+            PlanRequest request = SafeRequest(ClosedCurve());
+            request.Params.ClosedEntry = EntryKind.Plunge;
+            PlanResult r = new TrtPlanner().Plan(request);
+
+            double cut = 10.0 + 10.0 + Math.Sqrt(200.0);
+            AssertTrue(r.Success, "expected success");
+            AssertEqual(5, r.Motions.Count, "motions");
+            AssertEqual(MotionRole.Plunge, r.Motions[0].Role, "entry plunge");
+            AssertEqual(3, r.Metrics.CutMoveCount, "cut count");
+            AssertEqual(1, r.Metrics.LinkMoveCount, "link count");
+            AssertEqual(1, r.Metrics.RapidMoveCount, "rapid count");
+            AssertNear(cut, r.Metrics.CutLength, 1e-9, "cut");
+            AssertNear(10.0, r.Metrics.LinkLength, 1e-9, "link");
+            AssertNear(10.0, r.Metrics.RapidLength, 1e-9, "rapid");
+            AssertNear(cut + 20.0, r.Metrics.TotalLength, 1e-9, "total");
+            AssertContinuity(r);
+        }
+
+        private static void TestSafeClosedHelix()
+        {
+            PlanRequest request = SafeRequest(ClosedCurve());
+            request.Params.ClosedEntry = EntryKind.Helix;
+            PlanResult r = new TrtPlanner().Plan(request);
+
+            double cut = 10.0 + 10.0 + Math.Sqrt(200.0);
+            double helix = Math.Sqrt(Math.Pow(2.0 * Math.PI * 5.0 * 2.0, 2) + 10.0 * 10.0);
+            AssertTrue(r.Success, "expected success");
+            AssertEqual(5, r.Motions.Count, "motions");
+            Motion entry = r.Motions[0];
+            AssertEqual(MotionType.Helix, entry.Type, "helix type");
+            AssertEqual(MotionRole.Entry, entry.Role, "helix role");
+            AssertNear(0.0, entry.Start.X, 1e-9, "helix start x");
+            AssertNear(0.0, entry.Start.Y, 1e-9, "helix start y");
+            AssertNear(10.0, entry.Start.Z, 1e-9, "helix start z");
+            AssertNear(0.0, entry.End.Z, 1e-9, "helix end z");
+            AssertEqual(false, entry.Arc.Clockwise, "helix direction");
+            AssertNear(5.0, entry.Arc.Radius, 1e-9, "helix radius");
+            AssertNear(5.0, entry.Arc.Center.X, 1e-9, "helix center x");
+            AssertNear(0.0, entry.Arc.Center.Y, 1e-9, "helix center y");
+            AssertNear(720.0, entry.Arc.SweepDeg, 1e-9, "helix sweep");
+            AssertNear(-5.0, entry.Arc.Pitch, 1e-9, "helix pitch");
+            AssertNear(helix, r.Metrics.LinkLength, 1e-9, "helix length");
+            AssertNear(cut, r.Metrics.CutLength, 1e-9, "cut");
+            AssertNear(10.0, r.Metrics.RapidLength, 1e-9, "rapid");
+            AssertNear(helix + cut + 10.0, r.Metrics.TotalLength, 1e-9, "total");
+            AssertContinuity(r);
+        }
+
+        private static void TestSafeClosedRamp()
+        {
+            PlanRequest request = SafeRequest(ClosedCurve());
+            request.Params.ClosedEntry = EntryKind.Ramp;
+            PlanResult r = new TrtPlanner().Plan(request);
+
+            double cut = 10.0 + 10.0 + Math.Sqrt(200.0);
+            double horizontal = 10.0 / Math.Tan(30.0 * Math.PI / 180.0);
+            double ramp = Math.Sqrt(horizontal * horizontal + 100.0);
+            AssertTrue(r.Success, "expected success");
+            AssertEqual(5, r.Motions.Count, "motions");
+            Motion entry = r.Motions[0];
+            AssertEqual(MotionType.Linear, entry.Type, "ramp type");
+            AssertEqual(MotionRole.Entry, entry.Role, "ramp role");
+            AssertNear(-horizontal, entry.Start.X, 1e-9, "ramp start x");
+            AssertNear(0.0, entry.Start.Y, 1e-9, "ramp start y");
+            AssertNear(10.0, entry.Start.Z, 1e-9, "ramp start z");
+            AssertNear(0.0, entry.End.X, 1e-9, "ramp end x");
+            AssertNear(0.0, entry.End.Y, 1e-9, "ramp end y");
+            AssertNear(0.0, entry.End.Z, 1e-9, "ramp end z");
+            AssertNear(ramp, r.Metrics.LinkLength, 1e-9, "ramp length");
+            AssertNear(cut + ramp + 10.0, r.Metrics.TotalLength, 1e-9, "total");
+            AssertContinuity(r);
+        }
+
+        private static void TestSafeInvalidEntryParams()
+        {
+            PlanRequest openHelix = SafeRequest(Curve("c0", P(0, 0), P(10, 0)));
+            openHelix.Params.OpenEntry = EntryKind.Helix;
+            PlanResult r1 = new TrtPlanner().Plan(openHelix);
+            AssertFalse(r1.Success, "open helix should fail");
+            AssertEqual(0, r1.Motions.Count, "open helix motions");
+            AssertTrue(HasCode(r1, "TRT-E-ENTRY-001"), "open helix code");
+
+            PlanRequest closedArc = SafeRequest(ClosedCurve());
+            closedArc.Params.ClosedEntry = EntryKind.Arc;
+            PlanResult r2 = new TrtPlanner().Plan(closedArc);
+            AssertFalse(r2.Success, "closed arc should fail");
+            AssertTrue(HasCode(r2, "TRT-E-ENTRY-001"), "closed arc code");
+
+            PlanRequest zeroSafe = SafeRequest(Curve("c0", P(0, 0), P(10, 0)));
+            zeroSafe.Params.SafeClearance = 0.0;
+            PlanResult r3 = new TrtPlanner().Plan(zeroSafe);
+            AssertFalse(r3.Success, "zero safe clearance should fail");
+            AssertTrue(HasCode(r3, "TRT-E-SAFE-001"), "safe clearance code");
+
+            PlanRequest zeroHelix = SafeRequest(ClosedCurve());
+            zeroHelix.Params.ClosedEntry = EntryKind.Helix;
+            zeroHelix.Params.HelixRadius = 0.0;
+            PlanResult r4 = new TrtPlanner().Plan(zeroHelix);
+            AssertFalse(r4.Success, "zero helix radius should fail");
+            AssertTrue(HasCode(r4, "TRT-E-ENTRY-001"), "helix radius code");
+        }
+
+        // ------------------------------------------------------------------
         // Helpers
         // ------------------------------------------------------------------
 
@@ -436,9 +671,34 @@ namespace TrtEngineTests
             return new Point2(x, y);
         }
 
+        private static TrajectoryCurve ClosedCurve()
+        {
+            return Curve("closed", P(0, 0), P(10, 0), P(10, 10), P(0, 0));
+        }
+
+        private static PlanRequest SafeRequest(params TrajectoryCurve[] curves)
+        {
+            PlanRequest request = BaseRequest(curves);
+            request.SchemaVersion = 2;
+            request.Params.SafeClearance = 10.0;
+            request.Params.ClosedEntry = EntryKind.Helix;
+            request.Params.OpenEntry = EntryKind.Arc;
+            request.Params.HelixRadius = 5.0;
+            request.Params.HelixPitch = 5.0;
+            request.Params.RampAngleDeg = 30.0;
+            request.Params.ArcRadius = 5.0;
+            request.Params.LeadInLength = 5.0;
+            return request;
+        }
+
         private static bool HasCode(PlanResult result, string code)
         {
             return result.Diagnostics.Any(d => d.Code == code);
+        }
+
+        private static string DiagText(PlanResult result)
+        {
+            return string.Join(" | ", result.Diagnostics.Select(d => d.Code + ": " + d.Message));
         }
 
         private static void AssertContinuity(PlanResult result)
