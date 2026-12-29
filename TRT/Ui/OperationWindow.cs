@@ -28,6 +28,9 @@ public sealed class OperationWindow : Form
     private ComboBox _cmbType = null!, _cmbTool = null!, _cmbPattern = null!, _cmbStepType = null!;
     private Label _lblStep = null!;
     private ComboBox _cmbClosedEntry = null!, _cmbOpenEntry = null!;
+    // 全功能加工非切削移动（v1.5）：进退刀参数（纯 TextBox）
+    private TextBox _txtSafeClearance = null!, _txtHelixRadius = null!, _txtHelixPitch = null!, _txtRampAngle = null!;
+    private TextBox _txtArcRadius = null!, _txtLeadIn = null!, _txtPlungeFeed = null!, _txtLeadFeed = null!;
     private ComboBox _cmbDepthType = null!;
     private ComboBox _cmbProcessType = null!;
     private TextBox _txtStep = null!, _txtDepth = null!;
@@ -109,8 +112,8 @@ public sealed class OperationWindow : Form
     {
         Text = "创建工序";
         StartPosition = FormStartPosition.CenterScreen;
-        Size = new Size(980, 720);
-        MinimumSize = new Size(820, 600);
+        Size = new Size(1000, 800);
+        MinimumSize = new Size(840, 680);
         Font = new Font("Microsoft YaHei UI", 9F);
         BackColor = Theme.WindowBg;
         ShowIcon = false;
@@ -1246,13 +1249,15 @@ public sealed class OperationWindow : Form
     }
 
     /// <summary>
-    /// 非切削移动（全功能加工）：封闭进刀 / 开放进刀两个下拉。
-    /// 先只保存选择（写工序属性 TRT_CLOSED_ENTRY / TRT_OPEN_ENTRY），进退刀轨迹后续接入。
+    /// 非切削移动（全功能加工）：封闭进刀 / 开放进刀两个下拉 + v1.5 进退刀参数。
+    /// 选择写工序属性 TRT_CLOSED_ENTRY / TRT_OPEN_ENTRY；参数随 OpCreate 写入 TRT_* 属性，
+    /// v1.5 的进退刀轨迹已按这些属性接入（v1 旧工序没有 TRT_PLAN_VERSION，仍走原逻辑）。
     /// </summary>
     private Panel BuildNonCuttingPage()
     {
-        var page = new Panel { BackColor = Theme.WindowBg };
-        var g = Group("非切削移动", 0, 0, 760, 420, out int t);
+        // 内容较高：小屏（窗口被 ClampToScreen 压缩）时允许滚动，避免底部输入/说明被裁掉
+        var page = new Panel { BackColor = Theme.WindowBg, AutoScroll = true };
+        var g = Group("非切削移动", 0, 0, 760, 610, out int t);
         int y = t;
 
         _cmbClosedEntry = new ComboBox { Location = new Point(430, y), Size = new Size(300, 28), DropDownStyle = ComboBoxStyle.DropDownList };
@@ -1267,14 +1272,55 @@ public sealed class OperationWindow : Form
         _cmbOpenEntry.SelectedIndex = 0;
         g.Controls.Add(RowLabel("开放进刀", 12, y));
         g.Controls.Add(_cmbOpenEntry);
-        y += 56;
+        y += 46;
+
+        // ---- v1.5 进退刀参数（纯 TextBox；初始值 10/5/5/30/5/5/0/0） ----
+        _txtSafeClearance = MakeText(430, y, 300, "10");
+        g.Controls.Add(RowLabel("安全高度 mm（最高切削层 Z + 该值）", 12, y));
+        g.Controls.Add(_txtSafeClearance);
+        y += 42;
+
+        _txtHelixRadius = MakeText(430, y, 300, "5");
+        g.Controls.Add(RowLabel("螺旋半径 mm", 12, y));
+        g.Controls.Add(_txtHelixRadius);
+        y += 42;
+
+        _txtHelixPitch = MakeText(430, y, 300, "5");
+        g.Controls.Add(RowLabel("螺旋螺距 mm/圈", 12, y));
+        g.Controls.Add(_txtHelixPitch);
+        y += 42;
+
+        _txtRampAngle = MakeText(430, y, 300, "30");
+        g.Controls.Add(RowLabel("斜进刀角度 °", 12, y));
+        g.Controls.Add(_txtRampAngle);
+        y += 42;
+
+        _txtArcRadius = MakeText(430, y, 300, "5");
+        g.Controls.Add(RowLabel("圆弧进刀半径 mm", 12, y));
+        g.Controls.Add(_txtArcRadius);
+        y += 42;
+
+        _txtLeadIn = MakeText(430, y, 300, "5");
+        g.Controls.Add(RowLabel("线性进刀长度 mm", 12, y));
+        g.Controls.Add(_txtLeadIn);
+        y += 42;
+
+        _txtPlungeFeed = MakeText(430, y, 300, "0");
+        g.Controls.Add(RowLabel("下刀进给 mm/min（0=沿用 NX）", 12, y));
+        g.Controls.Add(_txtPlungeFeed);
+        y += 42;
+
+        _txtLeadFeed = MakeText(430, y, 300, "0");
+        g.Controls.Add(RowLabel("切入进给 mm/min（0=沿用 NX）", 12, y));
+        g.Controls.Add(_txtLeadFeed);
+        y += 50;
 
         g.Controls.Add(new Label
         {
-            Text = "非切削移动（全功能加工）：\r\n" +
-                   "  · 封闭进刀：螺旋 / 插削 / 沿形状斜进刀；\r\n" +
-                   "  · 开放进刀：圆弧 / 线性；\r\n" +
-                   "  · 这里先保存选择到工序属性（TRT_CLOSED_ENTRY / TRT_OPEN_ENTRY），进退刀轨迹后续接入。",
+            Text = "非切削移动（全功能加工，v1.5）：\r\n" +
+                   "  · 封闭进刀：螺旋 / 插削 / 沿形状斜进刀；开放进刀：圆弧 / 线性；\r\n" +
+                   "  · 参数随进刀类型写入工序属性（TRT_PLAN_VERSION=2），进退刀轨迹已接入（v1.5）；\r\n" +
+                   "  · 安全高度 = 最高切削层 Z + 该值；进给 0 = 沿用 NX；v1 旧工序无版本属性，仍按 v1 生成。",
             AutoSize = true,
             MaximumSize = new Size(720, 0),
             Location = new Point(12, y),
@@ -1420,6 +1466,15 @@ public sealed class OperationWindow : Form
             ZCount = (int)ParseDecInRange(_txtZCount.Text, 1m, 1m, 1000m),
             ClosedEntry = _cmbClosedEntry?.SelectedItem?.ToString() ?? "螺旋",
             OpenEntry = _cmbOpenEntry?.SelectedItem?.ToString() ?? "圆弧",
+            // v1.5 进退刀参数：空/非法回退默认值；超范围夹到合法区间（不抛异常）
+            SafeClearance = ParseDecInRange(_txtSafeClearance?.Text, 10m, 0.01m, 10000m),
+            HelixRadius = ParseDecInRange(_txtHelixRadius?.Text, 5m, 0.01m, 10000m),
+            HelixPitch = ParseDecInRange(_txtHelixPitch?.Text, 5m, 0.01m, 10000m),
+            RampAngleDeg = ParseDecInRange(_txtRampAngle?.Text, 30m, 0.01m, 89.99m),
+            ArcRadius = ParseDecInRange(_txtArcRadius?.Text, 5m, 0.01m, 10000m),
+            LeadInLength = ParseDecInRange(_txtLeadIn?.Text, 5m, 0.01m, 10000m),
+            PlungeFeed = ParseDecInRange(_txtPlungeFeed?.Text, 0m, 0m, 1000000m),
+            LeadFeed = ParseDecInRange(_txtLeadFeed?.Text, 0m, 0m, 1000000m),
             SpindleRpm = ParseDec(_txtRpm.Text, 3000),
             FeedRate = ParseDec(_txtFeed.Text, 1000)
         };

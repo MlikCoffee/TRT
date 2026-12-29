@@ -51,12 +51,33 @@ public sealed class ToolpathSettings
     public decimal FeedRate = 1000m;
     public decimal SpindleRpm = 3000m;
 
+    // ---- 全功能加工非切削移动（v1.5）：进退刀参数 ----
+    /// <summary>安全高度：最高切削层 Z + 该值（mm）</summary>
+    public decimal SafeClearance = 10m;
+    /// <summary>螺旋进刀半径（mm）</summary>
+    public decimal HelixRadius = 5m;
+    /// <summary>螺旋螺距（mm/圈）</summary>
+    public decimal HelixPitch = 5m;
+    /// <summary>斜进刀角度（度）</summary>
+    public decimal RampAngleDeg = 30m;
+    /// <summary>开放圆弧进刀半径（mm）</summary>
+    public decimal ArcRadius = 5m;
+    /// <summary>开放线性进刀长度（mm）</summary>
+    public decimal LeadInLength = 5m;
+    /// <summary>下刀进给（mm/min）；0 = 沿用 NX 工序进给</summary>
+    public decimal PlungeFeed = 0m;
+    /// <summary>切入进给（mm/min）；0 = 沿用 NX 工序进给</summary>
+    public decimal LeadFeed = 0m;
+
     public override string ToString()
     {
         return $"工序={OperationName}, 类型={OperationType}, 刀具={ToolName}, 实体={BodyName}, 面={FaceNames}, " +
                $"切削模式={CutPattern}, 步距模式={StepoverType}, 步距={Stepover}, " +
                $"侧余量={StockSide}, 底余量={StockFloor}, 每刀深={DepthPerCut}, " +
-               $"进给={FeedRate}, 转速={SpindleRpm}";
+               $"进给={FeedRate}, 转速={SpindleRpm}, " +
+               $"封闭进刀={ClosedEntry}, 开放进刀={OpenEntry}, " +
+               $"安全高度={SafeClearance}, 螺旋半径={HelixRadius}, 螺旋螺距={HelixPitch}, 斜进刀角度={RampAngleDeg}, " +
+               $"圆弧半径={ArcRadius}, 线性进刀长度={LeadInLength}, 下刀进给={PlungeFeed}, 切入进给={LeadFeed}";
     }
 }
 

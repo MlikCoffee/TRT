@@ -300,6 +300,14 @@ class Program
             return;
         }
 
+        // 生产 v1.5 端到端验收（对测试副本：安全移动/进退刀、保存重开再生成、v1 兼容、5 种进退刀）
+        if (args.Length >= 2 && args[0].Equals("--test-v15", StringComparison.OrdinalIgnoreCase))
+        {
+            try { V15Test.Run(args[1]); }
+            catch (Exception ex) { Console.WriteLine(">>> 异常: " + ex.GetType().Name + " " + ex.Message); }
+            return;
+        }
+
         // 测试：生成自定义刀轨 CLSF 并导入 NX
         if (args.Any(a => a.Equals("--test-clsf", StringComparison.OrdinalIgnoreCase)))
         {

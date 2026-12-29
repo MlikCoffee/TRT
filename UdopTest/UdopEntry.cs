@@ -15,20 +15,29 @@ using IOPath = System.IO.Path;
 namespace TrtUdopTest
 {
     /// <summary>
-    /// TRT 生产 UDOP v1（CurveTrace）：
+    /// TRT 生产 UDOP（CurveTrace）：按工序属性 TRT_PLAN_VERSION 分派：
     ///   UserParams：占位提示（参数在 TRT 主窗口设置）；
     ///   Generate：读工序属性（轨迹快照 / 加工类型 / 切削层）→ TrtEngine.Plan → UF Path 写入。
     ///
-    /// v1 约束：
+    /// 版本（见 TRT/v1.5属性契约.md）：
+    ///   · TRT_PLAN_VERSION 缺失/&lt;=0 视为 1；1 = v1 兼容（SchemaVersion=1、EntryKind=None、feeds=null、
+    ///     SafeClearance=0、AllowDirectLinkAcrossLayers=true，行为与生产 v1 一致）；
+    ///   · 2 = v1.5 安全模式（SchemaVersion=2、安全抬刀/进退刀/逐运动进给、AllowDirectLinkAcrossLayers=false）；
+    ///   · 其他值：适配错误、日志明确、输出空刀轨。
+    ///
+    /// 通用约束：
     ///   · 只支持 Pattern=CurveTrace（UI「轮廓」）；其他 pattern 由引擎报不支持；
-    ///   · 段间/层间是直接进给连接，不抬刀、无进退刀、无安全高度，只做验证，不能上机；
     ///   · 没有 TRT_TRAJ_* 有效轨迹时明确失败，输出空刀轨；不再回退试验线；
-    ///   · 失败只写 ListingWindow + TRT_UdopTest.log，不弹模态框。
+    ///   · 失败只写 ListingWindow + TRT_UdopTest.log，不弹模态框；
+    ///   · UF Path 按 Motion.Type 写 Linear(Rapid/Cut) / Arc(整段) / Helix(整段)；
+    ///     未知类型或缺失/非法 ArcSpec 直接报错并输出空刀轨，禁止降级为直线。
     ///
     /// 工序属性（OpCreate 写入）：
     ///   TRT_PROCESS / TRT_PATTERN / TRT_STEPOVER_TYPE / TRT_STEP / TRT_CLOSED_ENTRY / TRT_OPEN_ENTRY
     ///   TRT_Z_MODE / TRT_Z_VALUES / TRT_Z0 / TRT_ZSTEP / TRT_ZCOUNT
     ///   TRT_TRAJ_COUNT / TRT_TRAJ_i / TRT_TRAJ_INFO
+    ///   v1.5：TRT_PLAN_VERSION / TRT_SAFE_CLEARANCE / TRT_HELIX_RADIUS / TRT_HELIX_PITCH /
+    ///         TRT_RAMP_ANGLE / TRT_ARC_RADIUS / TRT_LEAD_IN_LENGTH / TRT_CUT_FEED / TRT_PLUNGE_FEED / TRT_LEAD_FEED
     /// </summary>
     public class UdopEntry
     {
@@ -85,7 +94,7 @@ namespace TrtUdopTest
                 {
                     ui.NXMessageBox.Show("TRT UDOP",
                         NXMessageBox.DialogType.Information,
-                        "TRT v1 的参数在 TRT 主窗口设置（工序: " + operName + "）。\n本入口仅作占位。");
+                        "TRT v1/v1.5 的参数在 TRT 主窗口设置（工序: " + operName + "）。\n本入口仅作占位。");
                 }
                 catch { }
                 return 0;
@@ -107,7 +116,7 @@ namespace TrtUdopTest
                 }
                 catch (Exception ex)
                 {
-                    LogBoth(logPath, "[TRT v1][失败] 未处理异常: " + Describe(ex));
+                    LogBoth(logPath, "[TRT][失败] 未处理异常: " + Describe(ex));
                     try
                     {
                         ufs.Path.InitToolPath(pathPtr);
@@ -127,11 +136,23 @@ namespace TrtUdopTest
         private static void RunGenerate(UFSession ufs, string operName, IntPtr pathPtr, string logPath)
         {
             CamOperation op = null;
-            try { op = FindOperation(operName); } catch (Exception ex) { LogBoth(logPath, "[TRT v1][失败] 查找工序异常: " + Describe(ex)); }
+            try { op = FindOperation(operName); } catch (Exception ex) { LogBoth(logPath, "[TRT][失败] 查找工序异常: " + Describe(ex)); }
             if (op == null)
             {
-                LogBoth(logPath, "[TRT v1][失败] 找不到工序: " + operName + "；输出空刀轨。");
-                WriteEmptyPath(ufs, pathPtr, logPath);
+                LogBoth(logPath, "[TRT][失败] 找不到工序: " + operName + "；输出空刀轨。");
+                WriteEmptyPath(ufs, pathPtr, logPath, 0);
+                return;
+            }
+
+            // 版本契约：缺失/<=0 → 1（v1 兼容）；1 → 现有 v1 行为；2 → v1.5 安全模式；其他值报错并输出空刀轨。
+            int planVersion = GetInt(op, "TRT_PLAN_VERSION", 1);
+            if (planVersion <= 0) planVersion = 1;
+            string tag = VerTag(planVersion);
+            if (planVersion != 1 && planVersion != 2)
+            {
+                LogBoth(logPath, "[TRT][错误] 不支持的 TRT_PLAN_VERSION=" + planVersion.ToString(CultureInfo.InvariantCulture)
+                    + "（只支持 1=v1 旧版兼容 / 2=v1.5 安全模式；缺失或 <=0 视为 1）；输出空刀轨。");
+                WriteEmptyPath(ufs, pathPtr, logPath, planVersion);
                 return;
             }
 
@@ -145,12 +166,70 @@ namespace TrtUdopTest
             string closedEntry = GetString(op, "TRT_CLOSED_ENTRY", "");
             string openEntry = GetString(op, "TRT_OPEN_ENTRY", "");
 
-            LogBoth(logPath, "[TRT v1] 工序=" + operName + "；Process=" + processText + "，Pattern=" + patternText
-                + "，Z_MODE=" + zMode + "，Z_VALUES=[" + zValuesRaw + "]，Z0=" + F(z0)
-                + "，ZSTEP=" + F(zStep) + "，ZCOUNT=" + zCount
-                + "；进退刀参数（" + closedEntry + "/" + openEntry + "）v1 不生效。");
+            // v1 兼容默认值：v1 不读 v1.5 参数，保持 EntryKind=None、feeds=null、SafeClearance=0。
+            EntryKind closedKind = EntryKind.None;
+            EntryKind openKind = EntryKind.None;
+            double safeClearance = 0.0;
+            double helixRadius = 5.0;
+            double helixPitch = 5.0;
+            double rampAngle = 30.0;
+            double arcRadius = 5.0;
+            double leadInLength = 5.0;
+            double? cutFeed = null;
+            double? plungeFeed = null;
+            double? leadFeed = null;
 
-            ToolSpec tool = ReadTool(ufs, op, logPath);
+            if (planVersion == 2)
+            {
+                safeClearance = GetReal(op, "TRT_SAFE_CLEARANCE", 10.0);
+                helixRadius = GetReal(op, "TRT_HELIX_RADIUS", 5.0);
+                helixPitch = GetReal(op, "TRT_HELIX_PITCH", 5.0);
+                rampAngle = GetReal(op, "TRT_RAMP_ANGLE", 30.0);
+                arcRadius = GetReal(op, "TRT_ARC_RADIUS", 5.0);
+                leadInLength = GetReal(op, "TRT_LEAD_IN_LENGTH", 5.0);
+                double cutRaw = GetReal(op, "TRT_CUT_FEED", 0.0);
+                double plungeRaw = GetReal(op, "TRT_PLUNGE_FEED", 0.0);
+                double leadRaw = GetReal(op, "TRT_LEAD_FEED", 0.0);
+                cutFeed = cutRaw > 0.0 ? (double?)cutRaw : null;
+                plungeFeed = plungeRaw > 0.0 ? (double?)plungeRaw : null;
+                leadFeed = leadRaw > 0.0 ? (double?)leadRaw : null;
+
+                if (!TryMapClosedEntry(closedEntry, out closedKind))
+                {
+                    LogBoth(logPath, tag + "[错误] TRT_CLOSED_ENTRY='" + closedEntry
+                        + "' 无法映射（仅支持 螺旋/Helix→Helix、插削/Plunge→Plunge、沿形状斜进刀/斜进刀/Ramp→Ramp，空→Helix）；输出空刀轨。");
+                    WriteEmptyPath(ufs, pathPtr, logPath, planVersion);
+                    return;
+                }
+                if (!TryMapOpenEntry(openEntry, out openKind))
+                {
+                    LogBoth(logPath, tag + "[错误] TRT_OPEN_ENTRY='" + openEntry
+                        + "' 无法映射（仅支持 圆弧/Arc→Arc、线性/Linear→Linear、插削/Plunge→Plunge，空→Arc）；输出空刀轨。");
+                    WriteEmptyPath(ufs, pathPtr, logPath, planVersion);
+                    return;
+                }
+
+                LogBoth(logPath, tag + " 工序=" + operName + "；PlanVersion=" + planVersion.ToString(CultureInfo.InvariantCulture)
+                    + "（v1.5 安全模式，SchemaVersion=2，AllowDirectLinkAcrossLayers=false）；Process=" + processText + "，Pattern=" + patternText
+                    + "，Z_MODE=" + zMode + "，Z_VALUES=[" + zValuesRaw + "]，Z0=" + F(z0)
+                    + "，ZSTEP=" + F(zStep) + "，ZCOUNT=" + zCount + "。");
+                LogBoth(logPath, tag + " 进退刀映射：TRT_CLOSED_ENTRY='" + closedEntry + "'→" + closedKind
+                    + "，TRT_OPEN_ENTRY='" + openEntry + "'→" + openKind
+                    + "；参数：SafeClearance=" + F(safeClearance) + "，HelixRadius=" + F(helixRadius) + "，HelixPitch=" + F(helixPitch)
+                    + "，RampAngle=" + F(rampAngle) + "，ArcRadius=" + F(arcRadius) + "，LeadInLength=" + F(leadInLength)
+                    + "；进给：CutFeed=" + FeedText(cutFeed) + "，PlungeFeed=" + FeedText(plungeFeed) + "，LeadFeed=" + FeedText(leadFeed)
+                    + "（null=沿用 NX 工序进给）。");
+            }
+            else
+            {
+                LogBoth(logPath, tag + " 工序=" + operName + "；PlanVersion=" + planVersion.ToString(CultureInfo.InvariantCulture)
+                    + "（v1 兼容，SchemaVersion=1）；Process=" + processText + "，Pattern=" + patternText
+                    + "，Z_MODE=" + zMode + "，Z_VALUES=[" + zValuesRaw + "]，Z0=" + F(z0)
+                    + "，ZSTEP=" + F(zStep) + "，ZCOUNT=" + zCount
+                    + "；进退刀参数（" + closedEntry + "/" + openEntry + "）v1 不生效；v1.5 参数与进给忽略（EntryKind=None，feeds=null，SafeClearance=0，AllowDirectLinkAcrossLayers=true）。");
+            }
+
+            ToolSpec tool = ReadTool(ufs, op, logPath, planVersion);
 
             string adapterError = "";
             List<TrajectoryCurve> curves = new List<TrajectoryCurve>();
@@ -172,9 +251,9 @@ namespace TrtUdopTest
                     int dropped = 0;
                     List<Point2> pts = ParsePoints(raw, out dropped);
                     if (raw.Length == 0)
-                        LogBoth(logPath, "[TRT v1][警告] " + attr + " 缺失/为空，按空曲线交给引擎判断。");
+                        LogBoth(logPath, tag + "[警告] " + attr + " 缺失/为空，按空曲线交给引擎判断。");
                     else if (dropped > 0)
-                        LogBoth(logPath, "[TRT v1][警告] " + attr + " 有 " + dropped + " 个无效点已忽略。");
+                        LogBoth(logPath, tag + "[警告] " + attr + " 有 " + dropped + " 个无效点已忽略。");
 
                     curves.Add(new TrajectoryCurve
                     {
@@ -210,7 +289,7 @@ namespace TrtUdopTest
                 string stepType = GetString(op, "TRT_STEPOVER_TYPE", "恒定");
                 var request = new PlanRequest
                 {
-                    SchemaVersion = 1,
+                    SchemaVersion = planVersion,
                     Process = MapProcess(processText),
                     Tool = tool,
                     Curves = curves,
@@ -222,19 +301,24 @@ namespace TrtUdopTest
                             ? StepoverMode.ToolPercent
                             : StepoverMode.Constant,
                         Stepover = GetReal(op, "TRT_STEP", 0.0),
-                        ClosedEntry = EntryKind.None,
-                        OpenEntry = EntryKind.None,
-                        CutFeed = null,
-                        PlungeFeed = null,
-                        LeadFeed = null,
-                        SafeClearance = 0.0
+                        ClosedEntry = closedKind,
+                        OpenEntry = openKind,
+                        CutFeed = cutFeed,
+                        PlungeFeed = plungeFeed,
+                        LeadFeed = leadFeed,
+                        SafeClearance = safeClearance,
+                        HelixRadius = helixRadius,
+                        HelixPitch = helixPitch,
+                        RampAngleDeg = rampAngle,
+                        ArcRadius = arcRadius,
+                        LeadInLength = leadInLength
                     },
                     Options = new PlanOptions
                     {
                         DuplicateToleranceMm = 0.0001,
                         MaxMotions = 2000000,
-                        // v1 行为对齐：允许层间直接连接；v1.5 安全模式改为 false。
-                        AllowDirectLinkAcrossLayers = true
+                        // v1 行为对齐：允许层间直接连接；v1.5 安全模式必须 false（改为抬刀 + Rapid + 进退刀）。
+                        AllowDirectLinkAcrossLayers = planVersion == 1
                     }
                 };
 
@@ -252,27 +336,39 @@ namespace TrtUdopTest
             {
                 if (result == null)
                 {
-                    LogBoth(logPath, "[TRT v1][失败] " + adapterError + "；输出空刀轨。");
+                    LogBoth(logPath, tag + "[失败] " + adapterError + "；输出空刀轨。");
                 }
                 else
                 {
-                    LogBoth(logPath, "[TRT v1][失败] 规划失败（Success=false，Motions=0）；Diagnostics：");
-                    foreach (PlanDiagnostic d in result.Diagnostics) LogDiagnostic(logPath, d);
+                    LogBoth(logPath, tag + "[失败] 规划失败（Success=false，Motions=0）；Diagnostics：");
+                    foreach (PlanDiagnostic d in result.Diagnostics) LogDiagnostic(logPath, d, planVersion);
                 }
-                WriteEmptyPath(ufs, pathPtr, logPath);
+                WriteEmptyPath(ufs, pathPtr, logPath, planVersion);
                 return;
             }
 
             PlanMetrics mt = result.Metrics;
-            LogBoth(logPath, "[TRT v1] 规划成功：层数=" + mt.LayerCount.ToString(CultureInfo.InvariantCulture)
-                + "，曲线数=" + mt.CurveCount.ToString(CultureInfo.InvariantCulture)
-                + "，Cut/Link/Rapid/Total = " + F(mt.CutLength) + "/" + F(mt.LinkLength) + "/" + F(mt.RapidLength) + "/" + F(mt.TotalLength)
-                + " mm，CutMove=" + mt.CutMoveCount + "，LinkMove=" + mt.LinkMoveCount + "，Motion=" + mt.MotionCount + "。");
-            foreach (PlanDiagnostic d in result.Diagnostics) LogDiagnostic(logPath, d);
+            if (planVersion == 1)
+            {
+                LogBoth(logPath, tag + " 规划成功：层数=" + mt.LayerCount.ToString(CultureInfo.InvariantCulture)
+                    + "，曲线数=" + mt.CurveCount.ToString(CultureInfo.InvariantCulture)
+                    + "，Cut/Link/Rapid/Total = " + F(mt.CutLength) + "/" + F(mt.LinkLength) + "/" + F(mt.RapidLength) + "/" + F(mt.TotalLength)
+                    + " mm，CutMove=" + mt.CutMoveCount + "，LinkMove=" + mt.LinkMoveCount + "，Motion=" + mt.MotionCount + "。");
+            }
+            else
+            {
+                LogBoth(logPath, tag + " 规划成功：层数=" + mt.LayerCount.ToString(CultureInfo.InvariantCulture)
+                    + "，曲线数=" + mt.CurveCount.ToString(CultureInfo.InvariantCulture)
+                    + "，Cut/Link/Rapid/Total = " + F(mt.CutLength) + "/" + F(mt.LinkLength) + "/" + F(mt.RapidLength) + "/" + F(mt.TotalLength)
+                    + " mm，CutMove=" + mt.CutMoveCount + "，LinkMove=" + mt.LinkMoveCount + "，RapidMove=" + mt.RapidMoveCount
+                    + "，Motion=" + mt.MotionCount + "。");
+            }
+            foreach (PlanDiagnostic d in result.Diagnostics) LogDiagnostic(logPath, d, planVersion);
 
-            bool wrote = WriteMotions(ufs, pathPtr, result, logPath);
-            if (!wrote) WriteEmptyPath(ufs, pathPtr, logPath);
-            else LogBoth(logPath, "[TRT v1] 完成：规划与 UF Path 写入结束（工序 " + operName + "；v1 直接连接，不能上机）。");
+            bool wrote = WriteMotions(ufs, pathPtr, result, logPath, planVersion);
+            if (!wrote) WriteEmptyPath(ufs, pathPtr, logPath, planVersion);
+            else LogBoth(logPath, tag + " 完成：规划与 UF Path 写入结束（工序 " + operName
+                + (planVersion == 1 ? "；v1 直接连接，不能上机）。" : "；v1.5 安全模式，仍需 NX 仿真/试切确认）。"));
         }
 
         /// <summary>找当前工序对象：先试 NX 给的退出对象，兜底按工序名从集合里找</summary>
@@ -309,9 +405,11 @@ namespace TrtUdopTest
             return obj as CamOperation;
         }
 
-        /// <summary>读当前工序关联的刀具（v1 只记录，不参与几何规划）</summary>
-        private static ToolSpec ReadTool(UFSession ufs, CamOperation op, string logPath)
+        /// <summary>读当前工序关联的刀具（只记录，不参与几何规划）</summary>
+        private static ToolSpec ReadTool(UFSession ufs, CamOperation op, string logPath, int planVersion)
         {
+            string tag = VerTag(planVersion);
+            string toolNote = planVersion == 2 ? "（v1.5 仅记录）" : "（v1 仅记录）";
             var tool = new ToolSpec { Kind = ToolKind.Other, Name = "" };
 
             // batch 下 UF_OPER_ask_ref_cutter 会返回 0，但 op.ParentMachineTool 能正常拿到 Tool。
@@ -339,12 +437,12 @@ namespace TrtUdopTest
                         {
                             if (builder != null) { try { builder.Destroy(); } catch { } }
                         }
-                        LogBoth(logPath, "[TRT v1] 当前刀具: " + (tool.Name.Length > 0 ? tool.Name : "(无名)")
-                            + "，D=" + F(tool.Diameter) + "，R=" + F(tool.CornerRadius) + "，H=" + F(tool.Length) + "（v1 仅记录）。");
+                        LogBoth(logPath, tag + " 当前刀具: " + (tool.Name.Length > 0 ? tool.Name : "(无名)")
+                            + "，D=" + F(tool.Diameter) + "，R=" + F(tool.CornerRadius) + "，H=" + F(tool.Length) + toolNote + "。");
                     }
                     catch (Exception ex)
                     {
-                        LogBoth(logPath, "[TRT v1][警告] 读刀具几何失败（只记录名称 " + (tool.Name.Length > 0 ? tool.Name : "(无名)")
+                        LogBoth(logPath, tag + "[警告] 读刀具几何失败（只记录名称 " + (tool.Name.Length > 0 ? tool.Name : "(无名)")
                             + "，几何按 0）：" + Describe(ex));
                     }
                     return tool;
@@ -366,14 +464,14 @@ namespace TrtUdopTest
                     try { ufs.Param.AskDoubleValue(toolTag, UFConstants.UF_PARAM_TL_DIAMETER, out v); tool.Diameter = Clean(v); } catch { }
                     try { ufs.Param.AskDoubleValue(toolTag, UFConstants.UF_PARAM_TL_COR1_RAD, out v); tool.CornerRadius = Clean(v); } catch { }
                     try { ufs.Param.AskDoubleValue(toolTag, UFConstants.UF_PARAM_TL_HEIGHT, out v); tool.Length = Clean(v); } catch { }
-                    LogBoth(logPath, "[TRT v1] 当前刀具(UF): " + (tool.Name.Length > 0 ? tool.Name : "(无名)")
-                        + "，D=" + F(tool.Diameter) + "，R=" + F(tool.CornerRadius) + "，H=" + F(tool.Length) + "（v1 仅记录）。");
+                    LogBoth(logPath, tag + " 当前刀具(UF): " + (tool.Name.Length > 0 ? tool.Name : "(无名)")
+                        + "，D=" + F(tool.Diameter) + "，R=" + F(tool.CornerRadius) + "，H=" + F(tool.Length) + toolNote + "。");
                     return tool;
                 }
             }
             catch { }
 
-            LogBoth(logPath, "[TRT v1][警告] 工序未找到关联刀具；按 ToolKind=Other、几何 0 记录。");
+            LogBoth(logPath, tag + "[警告] 工序未找到关联刀具；按 ToolKind=Other、几何 0 记录。");
             return tool;
         }
 
@@ -443,6 +541,65 @@ namespace TrtUdopTest
             return PatternKind.CurveTrace;
         }
 
+        /// <summary>日志版本前缀：1 → [TRT v1]，2 → [TRT v1.5]，其他（未知版本）→ [TRT]</summary>
+        private static string VerTag(int planVersion)
+        {
+            if (planVersion == 2) return "[TRT v1.5]";
+            if (planVersion == 1) return "[TRT v1]";
+            return "[TRT]";
+        }
+
+        /// <summary>v1.5 封闭进刀映射（空→Helix；未知返回 false，由调用方报错并输出空刀轨）</summary>
+        private static bool TryMapClosedEntry(string raw, out EntryKind kind)
+        {
+            string t = (raw ?? "").Trim();
+            if (t.Length == 0 || t == "螺旋" || string.Equals(t, "Helix", StringComparison.OrdinalIgnoreCase))
+            {
+                kind = EntryKind.Helix;
+                return true;
+            }
+            if (t == "插削" || string.Equals(t, "Plunge", StringComparison.OrdinalIgnoreCase))
+            {
+                kind = EntryKind.Plunge;
+                return true;
+            }
+            if (t == "沿形状斜进刀" || t == "斜进刀" || string.Equals(t, "Ramp", StringComparison.OrdinalIgnoreCase))
+            {
+                kind = EntryKind.Ramp;
+                return true;
+            }
+            kind = EntryKind.None;
+            return false;
+        }
+
+        /// <summary>v1.5 开放进刀映射（空→Arc；未知返回 false，由调用方报错并输出空刀轨）</summary>
+        private static bool TryMapOpenEntry(string raw, out EntryKind kind)
+        {
+            string t = (raw ?? "").Trim();
+            if (t.Length == 0 || t == "圆弧" || string.Equals(t, "Arc", StringComparison.OrdinalIgnoreCase))
+            {
+                kind = EntryKind.Arc;
+                return true;
+            }
+            if (t == "线性" || string.Equals(t, "Linear", StringComparison.OrdinalIgnoreCase))
+            {
+                kind = EntryKind.Linear;
+                return true;
+            }
+            if (t == "插削" || string.Equals(t, "Plunge", StringComparison.OrdinalIgnoreCase))
+            {
+                kind = EntryKind.Plunge;
+                return true;
+            }
+            kind = EntryKind.None;
+            return false;
+        }
+
+        private static string FeedText(double? feed)
+        {
+            return feed.HasValue ? F(feed.Value) : "null";
+        }
+
         private static string GetString(CamOperation op, string name, string fallback)
         {
             try
@@ -468,6 +625,11 @@ namespace TrtUdopTest
             return !double.IsNaN(v) && !double.IsInfinity(v) && v >= 0.0;
         }
 
+        private static bool IsFinite(double v)
+        {
+            return !double.IsNaN(v) && !double.IsInfinity(v);
+        }
+
         private static string F(double v)
         {
             if (double.IsNaN(v)) return "NaN";
@@ -481,69 +643,282 @@ namespace TrtUdopTest
             return actual.GetType().Name + ": " + actual.Message;
         }
 
-        /// <summary>规划失败/异常时清空刀轨（Init + End，不写任何点）</summary>
-        private static void WriteEmptyPath(UFSession ufs, IntPtr pathPtr, string logPath)
+        /// <summary>规划失败/写失败/异常时清空刀轨（Init + End，不写任何点）</summary>
+        private static void WriteEmptyPath(UFSession ufs, IntPtr pathPtr, string logPath, int planVersion)
         {
+            string tag = VerTag(planVersion);
             try
             {
                 ufs.Path.InitToolPath(pathPtr);
                 ufs.Path.EndToolPath(pathPtr);
-                LogBoth(logPath, "[TRT v1] 已输出空刀轨（未写任何运动）。");
+                LogBoth(logPath, tag + " 已输出空刀轨（未写任何运动）。");
             }
             catch (Exception ex)
             {
-                LogBoth(logPath, "[TRT v1][失败] 清空刀轨失败: " + Describe(ex));
+                LogBoth(logPath, tag + "[失败] 清空刀轨失败: " + Describe(ex));
             }
         }
 
-        /// <summary>把引擎 Motion 序列写成 UF Path：首条写起点，之后每条写终点（全部直线进给）</summary>
-        private static bool WriteMotions(UFSession ufs, IntPtr pathPtr, PlanResult result, string logPath)
+        /// <summary>
+        /// 把引擎 Motion 序列写成 UF Path：
+        ///   · 首点：result.Motions[0].Start 用 Linear（MotionTypeCut、feed 0/None）写成起刀点（沿用「首点 + 每段终点」结构）；
+        ///   · Rapid → CreateLinearMotion（MotionTypeRapid、feed 0/None）；
+        ///   · Linear → CreateLinearMotion（MotionTypeCut，写终点；Motion.Feed 有值→PerMinute，否则 0/None）；
+        ///   · Arc → CreateCircularMotion；Helix → CreateHelicalMotion（整段 start→end，feed 同上）；
+        ///   · 未知 Type / 缺失或非法 ArcSpec → 抛明确异常 → 外层写错误日志并输出空刀轨，禁止静默降级为直线。
+        /// </summary>
+        private static bool WriteMotions(UFSession ufs, IntPtr pathPtr, PlanResult result, string logPath, int planVersion)
         {
-            bool first = true;
+            string tag = VerTag(planVersion);
+            int count = result.Motions == null ? 0 : result.Motions.Count;
+            int index = -1;
+            string desc = "";
+            bool initialized = false;
             try
             {
+                if (result.Motions == null)
+                    throw new InvalidOperationException("PlanResult.Motions 为 null，无法写入 UF Path。");
+
+                // 先整体校验：非法数据在 InitToolPath 之前就失败，不产生半截刀轨；由上层 WriteEmptyPath 输出空刀轨。
+                for (int i = 0; i < count; i++) ValidateWritableMotion(result.Motions[i], i);
+
                 ufs.Path.InitToolPath(pathPtr);
-                foreach (Motion m in result.Motions)
+                initialized = true;
+
+                if (count > 0)
                 {
-                    if (first)
-                    {
-                        WriteLinear(ufs, pathPtr, m.Start, m.ToolAxis);
-                        first = false;
-                    }
-                    WriteLinear(ufs, pathPtr, m.End, m.ToolAxis);
+                    // 起刀点：与 v1 一致，用 MotionTypeCut、feed 0/None 的 Linear 写入第一条 Motion 的 Start。
+                    Motion first = result.Motions[0];
+                    WriteLinear(ufs, pathPtr, first.Start, first.ToolAxis, UFPath.MotionType.MotionTypeCut, null);
                 }
+
+                int rapidCount = 0, linearCount = 0, arcCount = 0, helixCount = 0;
+                for (int i = 0; i < count; i++)
+                {
+                    Motion m = result.Motions[i];
+                    index = i;
+                    desc = MotionDesc(m);
+                    try
+                    {
+                        switch (m.Type)
+                        {
+                            case MotionType.Rapid:
+                                rapidCount++;
+                                WriteLinear(ufs, pathPtr, m.End, m.ToolAxis, UFPath.MotionType.MotionTypeRapid, null);
+                                break;
+                            case MotionType.Linear:
+                                linearCount++;
+                                WriteLinear(ufs, pathPtr, m.End, m.ToolAxis, UFPath.MotionType.MotionTypeCut, m.Feed);
+                                break;
+                            case MotionType.Arc:
+                                arcCount++;
+                                WriteCircularMotion(ufs, pathPtr, m, false);
+                                break;
+                            case MotionType.Helix:
+                                helixCount++;
+                                WriteCircularMotion(ufs, pathPtr, m, true);
+                                break;
+                            default:
+                                throw new InvalidOperationException("MotionType=" + m.Type + "（值 "
+                                    + ((int)m.Type).ToString(CultureInfo.InvariantCulture) + "）未知，无法写入 UF Path；禁止降级为直线。");
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        throw new InvalidOperationException("写 Motion 序号 " + i.ToString(CultureInfo.InvariantCulture)
+                            + " 失败（" + desc + "）：" + Describe(ex));
+                    }
+                }
+
                 ufs.Path.EndToolPath(pathPtr);
-                LogBoth(logPath, "[TRT v1] UF Path 写入：" + result.Motions.Count.ToString(CultureInfo.InvariantCulture)
-                    + " 条 Motion（首点 + 每段终点；全部 MotionTypeCut，进给沿用工序）。");
+                initialized = false;
+
+                if (planVersion == 1)
+                {
+                    LogBoth(logPath, tag + " UF Path 写入：" + count.ToString(CultureInfo.InvariantCulture)
+                        + " 条 Motion（首点 + 每段终点；全部 MotionTypeCut，进给沿用工序）。");
+                }
+                else
+                {
+                    LogBoth(logPath, tag + " UF Path 写入：" + count.ToString(CultureInfo.InvariantCulture)
+                        + " 条 Motion（首点 1 个起刀点 Linear Cut/0/None；Rapid " + rapidCount.ToString(CultureInfo.InvariantCulture)
+                        + "，Linear " + linearCount.ToString(CultureInfo.InvariantCulture)
+                        + "，Arc " + arcCount.ToString(CultureInfo.InvariantCulture)
+                        + "，Helix " + helixCount.ToString(CultureInfo.InvariantCulture)
+                        + "；Rapid→MotionTypeRapid/0/None，Linear/Arc/Helix→MotionTypeCut，feed 有值→FeedUnitPerMinute/null→0/None）。");
+                }
                 return true;
             }
             catch (Exception ex)
             {
-                LogBoth(logPath, "[TRT v1][失败] 写 UF Path 失败: " + Describe(ex));
-                try { ufs.Path.EndToolPath(pathPtr); } catch { }
+                LogBoth(logPath, tag + "[失败] 写 UF Path 失败"
+                    + (index >= 0 ? "（Motion 序号 " + index.ToString(CultureInfo.InvariantCulture) + "，" + desc + "）" : "")
+                    + ": " + Describe(ex));
+                if (initialized)
+                {
+                    // 已 InitToolPath：先 End 关闭半截刀轨；返回 false 后由上层 WriteEmptyPath 再 Init+End 输出空刀轨
+                    // （沿用 v1 失败处理模式；重复 Init/End 是否安全需 NX 实机确认）。
+                    try { ufs.Path.EndToolPath(pathPtr); } catch { }
+                }
                 return false;
             }
         }
 
-        private static void WriteLinear(UFSession ufs, IntPtr pathPtr, Point3 p, Vec3 axis)
+        private static void ValidateWritableMotion(Motion m, int index)
+        {
+            if (m == null)
+                throw new InvalidOperationException("Motion 序号 " + index.ToString(CultureInfo.InvariantCulture) + " 为 null。");
+            string prefix = "Motion 序号 " + index.ToString(CultureInfo.InvariantCulture) + "（Type=" + m.Type + "，Role=" + m.Role + "）";
+            if (!m.Start.IsFinite)
+                throw new InvalidOperationException(prefix + " 的 Start 坐标非有限值。");
+            if (!m.End.IsFinite)
+                throw new InvalidOperationException(prefix + " 的 End 坐标非有限值。");
+            if (!IsFinite(m.ToolAxis.X) || !IsFinite(m.ToolAxis.Y) || !IsFinite(m.ToolAxis.Z)
+                || (m.ToolAxis.X == 0.0 && m.ToolAxis.Y == 0.0 && m.ToolAxis.Z == 0.0))
+                throw new InvalidOperationException(prefix + " 的 ToolAxis 非有限或为零向量。");
+            if (m.Feed.HasValue && !IsFinite(m.Feed.Value))
+                throw new InvalidOperationException(prefix + " 的 Feed 非有限值。");
+
+            switch (m.Type)
+            {
+                case MotionType.Rapid:
+                case MotionType.Linear:
+                    return;
+                case MotionType.Arc:
+                case MotionType.Helix:
+                    ValidateArcSpec(m.Arc, prefix);
+                    return;
+                default:
+                    throw new InvalidOperationException(prefix + " 的 MotionType 未知（值 "
+                        + ((int)m.Type).ToString(CultureInfo.InvariantCulture) + "）；拒绝按直线写入。");
+            }
+        }
+
+        private static void ValidateArcSpec(ArcSpec arc, string prefix)
+        {
+            if (arc == null)
+                throw new InvalidOperationException(prefix + " 缺少 ArcSpec（arc 为空），拒绝按直线写入。");
+            if (!arc.Center.IsFinite)
+                throw new InvalidOperationException(prefix + " 的 Arc.Center 坐标非有限值。");
+            if (!IsFinite(arc.Radius) || arc.Radius <= 0.0)
+                throw new InvalidOperationException(prefix + " 的 Arc.Radius=" + F(arc.Radius) + " 非法（必须为大于 0 的有限值）。");
+            if (!IsFinite(arc.Tolerance) || arc.Tolerance < 0.0)
+                throw new InvalidOperationException(prefix + " 的 Arc.Tolerance=" + F(arc.Tolerance) + " 非法（必须为非负有限值）。");
+            if (!IsFinite(arc.SweepDeg) || Math.Abs(arc.SweepDeg) <= 0.0)
+                throw new InvalidOperationException(prefix + " 的 Arc.SweepDeg=" + F(arc.SweepDeg) + " 非法（必须为非零有限值）。");
+        }
+
+        private static string MotionDesc(Motion m)
+        {
+            string ctx = "";
+            if (m.Context != null)
+            {
+                ctx = "，Seq=" + m.Context.Sequence.ToString(CultureInfo.InvariantCulture)
+                    + "，Layer=" + m.Context.LayerIndex.ToString(CultureInfo.InvariantCulture)
+                    + "，Path=" + m.Context.PathIndex.ToString(CultureInfo.InvariantCulture);
+            }
+            return "Type=" + m.Type + "，Role=" + m.Role + ctx;
+        }
+
+        private static void ResolveFeed(double? feed, out double feedValue, out UFPath.FeedUnit feedUnit)
+        {
+            if (feed.HasValue)
+            {
+                feedValue = feed.Value;
+                feedUnit = UFPath.FeedUnit.FeedUnitPerMinute;
+            }
+            else
+            {
+                feedValue = 0.0;
+                feedUnit = UFPath.FeedUnit.FeedUnitNone;
+            }
+        }
+
+        private static void WriteLinear(UFSession ufs, IntPtr pathPtr, Point3 p, Vec3 axis,
+            UFPath.MotionType type, double? feed)
         {
             UFPath.LinearMotion m = new UFPath.LinearMotion();
-            m.feed_value = 0;
-            m.type = UFPath.MotionType.MotionTypeCut;
-            m.feed_unit = UFPath.FeedUnit.FeedUnitNone;
-            m.tool_axis = new double[] { axis.X, axis.Y, axis.Z };
             m.position = new double[] { p.X, p.Y, p.Z };
+            m.tool_axis = new double[] { axis.X, axis.Y, axis.Z };
+            m.type = type;
+            if (type == UFPath.MotionType.MotionTypeRapid)
+            {
+                m.feed_value = 0.0;
+                m.feed_unit = UFPath.FeedUnit.FeedUnitNone;
+            }
+            else
+            {
+                double feedValue;
+                UFPath.FeedUnit feedUnit;
+                ResolveFeed(feed, out feedValue, out feedUnit);
+                m.feed_value = feedValue;
+                m.feed_unit = feedUnit;
+            }
             ufs.Path.CreateLinearMotion(pathPtr, ref m);
         }
 
-        private static void LogDiagnostic(string logPath, PlanDiagnostic d)
+        private static void WriteCircularMotion(UFSession ufs, IntPtr pathPtr, Motion motion, bool helical)
         {
+            ArcSpec arc = motion.Arc;
+            double feedValue;
+            UFPath.FeedUnit feedUnit;
+            ResolveFeed(motion.Feed, out feedValue, out feedUnit);
+
+            double[] start = new double[] { motion.Start.X, motion.Start.Y, motion.Start.Z };
+            double[] end = new double[] { motion.End.X, motion.End.Y, motion.End.Z };
+            double[] startToolAxis = new double[] { motion.ToolAxis.X, motion.ToolAxis.Y, motion.ToolAxis.Z };
+            double[] endToolAxis = new double[] { motion.ToolAxis.X, motion.ToolAxis.Y, motion.ToolAxis.Z };
+            double[] arcAxis = new double[] { 0.0, 0.0, 1.0 };
+            double[] center = new double[] { arc.Center.X, arc.Center.Y, arc.Center.Z };
+
+            if (!helical)
+            {
+                UFPath.CircularMotion cm = new UFPath.CircularMotion();
+                cm.start = start;
+                cm.start_tool_axis = startToolAxis;
+                cm.end = end;
+                cm.end_tool_axis = endToolAxis;
+                cm.arc_axis = arcAxis;
+                cm.arc_center = center;
+                cm.arc_radius = arc.Radius;
+                cm.tolerance = arc.Tolerance;
+                cm.feed_value = feedValue;
+                cm.feed_unit = feedUnit;
+                cm.type = UFPath.MotionType.MotionTypeCut;
+                cm.material_side = UFPath.Side.SideLeft;   // 参考文章写法
+                cm.shape = arc.Clockwise ? UFPath.Shape.ShapeCircularCw : UFPath.Shape.ShapeCircularCcw;
+                ufs.Path.CreateCircularMotion(pathPtr, ref cm);
+            }
+            else
+            {
+                UFPath.HelicalMotion hm = new UFPath.HelicalMotion();
+                hm.start = start;
+                hm.start_tool_axis = startToolAxis;
+                hm.end = end;
+                hm.end_tool_axis = endToolAxis;
+                hm.arc_axis = arcAxis;
+                hm.arc_center = center;
+                hm.arc_radius = arc.Radius;
+                hm.tolerance = arc.Tolerance;
+                hm.times = Math.Abs(arc.SweepDeg) / 360.0;
+                hm.feed_value = feedValue;
+                hm.feed_unit = feedUnit;
+                hm.type = UFPath.MotionType.MotionTypeCut;
+                hm.material_side = UFPath.Side.SideLeft;   // 参考文章写法
+                hm.shape = arc.Clockwise ? UFPath.Shape.ShapeHelicalCw : UFPath.Shape.ShapeHelicalCcw;
+                ufs.Path.CreateHelicalMotion(pathPtr, ref hm);
+            }
+        }
+
+        private static void LogDiagnostic(string logPath, PlanDiagnostic d, int planVersion)
+        {
+            string tag = VerTag(planVersion);
             string level = d.Severity == DiagnosticSeverity.Error ? "错误"
                 : (d.Severity == DiagnosticSeverity.Warning ? "警告" : "信息");
             string ctx = "";
             if (d.LayerIndex.HasValue) ctx += " 层#" + d.LayerIndex.Value.ToString(CultureInfo.InvariantCulture);
             if (d.PathIndex.HasValue) ctx += " 路径#" + d.PathIndex.Value.ToString(CultureInfo.InvariantCulture);
-            LogBoth(logPath, "[TRT v1][" + level + "] " + d.Code + ": " + d.Message + ctx);
+            LogBoth(logPath, tag + "[" + level + "] " + d.Code + ": " + d.Message + ctx);
         }
 
         private static void LogBoth(string logPath, string message)

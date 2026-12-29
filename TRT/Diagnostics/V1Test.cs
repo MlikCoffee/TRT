@@ -14,7 +14,8 @@ namespace TRT;
 /// <summary>
 /// 生产 v1 端到端验收（仅测试命令 --test-v1，对副本运行）：
 ///   选两条 110 边 → OpCreate（属性快照、父组 WORKPIECE、无新 MILL_BND）
-///   → TrtEngine/UDOP 生成 375.563491861 → 保存 → 关闭 → 重开 → 再生成。
+///   → 新建工序默认写 TRT_PLAN_VERSION=2（v1.5）
+///   → 本命令把属性显式切回 1 验证 v1 兼容：375.563491861 → 保存 → 关闭 → 重开 → 再生成。
 ///
 /// 注意：保存/关闭/重开会调用 CloseAll，只能在专用测试 NX 会话里跑，不能对正在编辑的 NX 用。
 /// </summary>
@@ -154,6 +155,16 @@ internal static class V1Test
             }
             if (newOp == null) { log("[失败] 找不到新建工序"); return; }
             string newOpName = newOp.Name;
+            int planVersionAfterCreate = GetInt(newOp, "TRT_PLAN_VERSION");
+            double lenAfterCreateV2 = newOp.GetToolpathLength();
+
+            // 新建工序默认 v1.5（PLAN_VERSION=2）；本命令后续验证 v1 兼容：显式切回 1 再生成。
+            bool planVersionOk = planVersionAfterCreate == 2;
+            if (planVersionOk)
+            {
+                SetInt(newOp, "TRT_PLAN_VERSION", 1);
+                setup.GenerateToolPath(new CAMObject[] { newOp });
+            }
 
             string parentGeom = "";
             try { parentGeom = newOp.ParentGeometry?.Name ?? ""; } catch { }
@@ -173,7 +184,8 @@ internal static class V1Test
 
             log("=== 校验创建结果 ===");
             log("  工序=" + newOp.Name + "，类型=" + newOp.GetType().Name + "，父几何组=" + parentGeom);
-            log("  刀轨长度=" + F(lenAfterCreate));
+            log("  TRT_PLAN_VERSION(新建默认)=" + planVersionAfterCreate + "，默认 v1.5 长度=" + F(lenAfterCreateV2));
+            log("  切回 TRT_PLAN_VERSION=1 后刀轨长度=" + F(lenAfterCreate));
             log("  TRT_TRAJ_COUNT=" + trajCount + "，TRT_TRAJ_0=" + traj0 + "，TRT_TRAJ_1=" + traj1);
             log("  TRT_TRAJ_INFO=" + info);
             log("  TRT_PATTERN=" + pattern + "，TRT_Z_MODE=" + zMode + "，TRT_Z_VALUES=" + zValues);
@@ -184,12 +196,13 @@ internal static class V1Test
             bool countOk = trajCount == 2 && traj0.Length > 0 && traj1.Length > 0;
             bool infoOk = info.IndexOf("TRT OpCreate v1", StringComparison.OrdinalIgnoreCase) >= 0
                 && info.IndexOf("coords=MCS", StringComparison.OrdinalIgnoreCase) >= 0;
-            bool lenOk = Math.Abs(lenAfterCreate - ExpectedLength) <= LengthTol;
+            bool lenOk = planVersionOk && Math.Abs(lenAfterCreate - ExpectedLength) <= LengthTol;
             bool patternOk = pattern == "轮廓";
             bool createPass = parentOk && geomOk && countOk && infoOk && lenOk && patternOk;
             log("  检查: 父组=WORKPIECE " + Mark(parentOk) + "；无新几何组(不再建 MILL_BND) " + Mark(geomOk)
                 + "；快照 2 段 " + Mark(countOk) + "；INFO " + Mark(infoOk)
-                + "；长度 375.5635 " + Mark(lenOk) + "；Pattern=轮廓 " + Mark(patternOk));
+                + "；PLAN_VERSION=2 " + Mark(planVersionOk) + "；v1 兼容长度 375.5635 " + Mark(lenOk)
+                + "；Pattern=轮廓 " + Mark(patternOk));
 
             // ---- 保存 → 关闭 → 重开 → 再生成 ----
             log("=== 保存 ===");
@@ -279,6 +292,11 @@ internal static class V1Test
     private static int GetInt(CamOperation op, string name)
     {
         try { return op.GetIntegerAttribute(name); } catch { return -1; }
+    }
+
+    private static void SetInt(CamOperation op, string name, int value)
+    {
+        try { op.SetAttribute(name, value); } catch { }
     }
 #pragma warning restore CS0618
 }

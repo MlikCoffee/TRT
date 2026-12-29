@@ -527,7 +527,8 @@ internal static class OpCreate
     /// B 新工序（MILL_USER）自己的参数 → 工序属性；Generate 时 udop() 读。
     ///   · 试验 DLL 现有：TRT_LEN / TRT_STEP / TRT_PASSES
     ///   · 新增切削层：TRT_Z_MODE / TRT_Z_VALUES（绝对）/ TRT_Z0 / TRT_ZSTEP / TRT_ZCOUNT（增量）
-    /// 第一版先数值；选模型点取 Z 后续接。
+    ///   · v1.5（契约）：TRT_PLAN_VERSION=2（Integer，新工序一律 v2）+ 进退刀参数 / 进给（Real，0=沿用 NX）；
+    ///     老工序没有 TRT_PLAN_VERSION → UDOP 按 v1 处理（本方法只负责新工序）。
     /// </summary>
     private static void WriteMillUserAttributes(NXOpen.CAM.Operation op, ToolpathSettings st, Action<string> log)
     {
@@ -543,6 +544,8 @@ internal static class OpCreate
             string openEntry = string.IsNullOrWhiteSpace(st.OpenEntry) ? "圆弧" : st.OpenEntry.Trim();
 
 #pragma warning disable CS0618   // 旧 SetAttribute / GetRealAttribute 是测通的那套属性接口；UDOP 用同名读取
+            // v1.5 契约：TRT_PLAN_VERSION 为 Integer，字面量 2 走 SetAttribute(string, int) 重载
+            op.SetAttribute("TRT_PLAN_VERSION", 2);
             op.SetAttribute("TRT_PROCESS", process);
             op.SetAttribute("TRT_LEN", 20.0);
             op.SetAttribute("TRT_STEP", (double)st.Stepover);
@@ -556,13 +559,26 @@ internal static class OpCreate
             op.SetAttribute("TRT_STEPOVER_TYPE", stepType);
             op.SetAttribute("TRT_CLOSED_ENTRY", closedEntry);
             op.SetAttribute("TRT_OPEN_ENTRY", openEntry);
+            // v1.5 进退刀参数与进给（全部 Real/double；进给 0 = 沿用 NX 工序进给）
+            op.SetAttribute("TRT_SAFE_CLEARANCE", (double)st.SafeClearance);
+            op.SetAttribute("TRT_HELIX_RADIUS", (double)st.HelixRadius);
+            op.SetAttribute("TRT_HELIX_PITCH", (double)st.HelixPitch);
+            op.SetAttribute("TRT_RAMP_ANGLE", (double)st.RampAngleDeg);
+            op.SetAttribute("TRT_ARC_RADIUS", (double)st.ArcRadius);
+            op.SetAttribute("TRT_LEAD_IN_LENGTH", (double)st.LeadInLength);
+            op.SetAttribute("TRT_CUT_FEED", (double)st.FeedRate);
+            op.SetAttribute("TRT_PLUNGE_FEED", (double)st.PlungeFeed);
+            op.SetAttribute("TRT_LEAD_FEED", (double)st.LeadFeed);
 #pragma warning restore CS0618
 
             string zDesc = zMode == "INC"
                 ? $"INC 起始Z={st.Z0} 每层={st.ZStep} 层数={st.ZCount}"
                 : $"ABS Z=[{zValues}]";
-            log($"  UDOP 参数已写工序属性: TRT_PROCESS={process} TRT_PATTERN={pattern} TRT_STEPOVER_TYPE={stepType}"
+            log($"  UDOP 参数已写工序属性: TRT_PLAN_VERSION=2 TRT_PROCESS={process} TRT_PATTERN={pattern} TRT_STEPOVER_TYPE={stepType}"
                 + $" TRT_CLOSED_ENTRY={closedEntry} TRT_OPEN_ENTRY={openEntry} TRT_LEN=20 TRT_STEP={st.Stepover} TRT_PASSES=1；{zDesc}");
+            log($"  UDOP v1.5 进退刀参数: TRT_SAFE_CLEARANCE={st.SafeClearance} TRT_HELIX_RADIUS={st.HelixRadius} TRT_HELIX_PITCH={st.HelixPitch}"
+                + $" TRT_RAMP_ANGLE={st.RampAngleDeg} TRT_ARC_RADIUS={st.ArcRadius} TRT_LEAD_IN_LENGTH={st.LeadInLength}"
+                + $" TRT_CUT_FEED={st.FeedRate} TRT_PLUNGE_FEED={st.PlungeFeed}(0=沿用NX) TRT_LEAD_FEED={st.LeadFeed}(0=沿用NX)");
         }
         catch (Exception ex)
         {
