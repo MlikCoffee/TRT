@@ -226,7 +226,8 @@ public sealed partial class MainForm : Form
         return hub;
     }
 
-    private Control BuildHubDocs()    {
+    private Control BuildHubDocs()
+    {
         var hub = new HubPage("文档库", "标准数据与工艺参数，供刀具库和建刀流程查询");
         hub.AddCard("tapstd", "丝锥标准", "112 条：公制粗牙/细牙、英制 UNC/UNF/BSW、管螺纹，含螺距与底孔");
         hub.AddCard("tapparam", "丝锥切削参数", "16 组：4 材料 × 2 丝锥类型 × 2 规格段 → 推荐转速/进给");
@@ -273,6 +274,16 @@ public sealed partial class MainForm : Form
         };
         btn.Click += (_, _) => OpenOperationWindow();
 
+        var btnEdit = new Button
+        {
+            Text = "编辑已有工序的非切削参数",
+            Size = new Size(240, 44),
+            Location = new System.Drawing.Point(264, 96),
+            Font = new Font("Microsoft YaHei UI", 10F),
+            UseVisualStyleBackColor = true
+        };
+        btnEdit.Click += (_, _) => _ = OpenEditExistingNonCutting();
+
         var tip = new Label
         {
             Text = "窗口里可以设置：工序类型、刀具、部件、切削区域（可多个集）、转速进给\r\n" +
@@ -286,8 +297,123 @@ public sealed partial class MainForm : Form
         host.Controls.Add(title);
         host.Controls.Add(sub);
         host.Controls.Add(btn);
+        host.Controls.Add(btnEdit);
         host.Controls.Add(tip);
         return host;
+    }
+
+    /// <summary>
+    /// 修改“已有”原生工序（平面铣/型腔铣/等高轮廓铣）的非切削参数：
+    /// 选工序 → 读回当前非切削值 → 打开编辑窗口 → 写回 NX 并重新生成刀路。
+    /// </summary>
+    private async Task OpenEditExistingNonCutting()
+    {
+        if (_session == null) { Log("请先连接 NX。"); return; }
+        if (_busy) return;
+
+        Part? work = _session.Parts.Work;
+        if (work?.CAMSetup == null)
+        {
+            Log("[失败] NX 里没有打开的加工部件");
+            return;
+        }
+
+        var ops = work.CAMSetup.CAMOperationCollection.ToArray()
+            .OfType<NXOpen.CAM.Operation>()
+            .Where(o => o is NXOpen.CAM.PlanarMilling
+                     or NXOpen.CAM.CavityMilling
+                     or NXOpen.CAM.ZLevelMilling)
+            .ToList();
+        if (ops.Count == 0)
+        {
+            MessageBox.Show("当前部件里没有平面铣 / 型腔铣 / 等高轮廓铣工序。\r\n" +
+                "（全功能加工的非切削参数存在工序属性里，本入口暂不支持）",
+                "没有可编辑的工序", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
+        NXOpen.CAM.Operation? chosen = PickOperation(ops);
+        if (chosen == null) { Log("[取消] 未选择工序"); return; }
+
+        SetBusy(true, "NX 状态：正在读取工序非切削参数 ...");
+        try
+        {
+            var values = await Task.Run(() => OpCreate.ReadNonCutting(work.CAMSetup!, chosen, Log));
+            if (values == null)
+            {
+                MessageBox.Show("读取该工序的非切削参数失败，详见 TRT 日志。",
+                    "读取失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            var w = new OperationWindow(nonCuttingEditOnly: true);
+            w.LoadNonCutting(values);
+            w.ApplyRequested += async (_, _) => await ApplyNonCuttingToExisting(chosen, w.GetNonCuttingSettings());
+            w.Show(this);
+            Log($"[编辑已有工序] 已打开 {chosen.Name} 的非切削参数（封闭={values.ClosedType} 开放={values.OpenType} 退刀={values.RetractType}）");
+        }
+        finally
+        {
+            SetBusy(false);
+        }
+    }
+
+    /// <summary>简单列表对话框：让用户从部件里的工序中选一个</summary>
+    private static NXOpen.CAM.Operation? PickOperation(List<NXOpen.CAM.Operation> ops)
+    {
+        using var dlg = new Form
+        {
+            Text = "选择要编辑的工序",
+            Size = new Size(520, 420),
+            StartPosition = FormStartPosition.CenterScreen,
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            MaximizeBox = false,
+            MinimizeBox = false,
+            BackColor = Theme.WindowBg,
+            Font = new Font("Microsoft YaHei UI", 9F)
+        };
+        var list = new ListBox { Dock = DockStyle.Fill, Font = new Font("Microsoft YaHei UI", 9.5F) };
+        foreach (var o in ops)
+            list.Items.Add($"{o.Name}    [{o.GetType().Name}]");
+        var bottom = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 50, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(0, 8, 12, 8) };
+        var ok = new Button { Text = "确定", Size = new Size(90, 32), UseVisualStyleBackColor = true };
+        var cancel = new Button { Text = "取消", Size = new Size(90, 32), UseVisualStyleBackColor = true };
+        bottom.Controls.Add(ok);
+        bottom.Controls.Add(cancel);
+        dlg.Controls.Add(list);
+        dlg.Controls.Add(bottom);
+        ok.Click += (_, _) => { dlg.DialogResult = DialogResult.OK; dlg.Close(); };
+        cancel.Click += (_, _) => { dlg.DialogResult = DialogResult.Cancel; dlg.Close(); };
+        dlg.Shown += (_, _) => { if (list.Items.Count > 0) list.SelectedIndex = 0; };
+        dlg.ShowDialog();
+        if (dlg.DialogResult != DialogResult.OK || list.SelectedIndex < 0) return null;
+        return ops[list.SelectedIndex];
+    }
+
+    /// <summary>把编辑窗口里的非切削参数写回已有原生工序并重新生成刀路</summary>
+    private async Task ApplyNonCuttingToExisting(NXOpen.CAM.Operation op, ToolpathSettings st)
+    {
+        if (_session == null) { Log("请先连接 NX。"); return; }
+        Part? work = _session.Parts.Work;
+        if (work?.CAMSetup == null) { Log("[失败] NX 里没有打开的加工部件"); return; }
+
+        SetBusy(true, "NX 状态：正在写回非切削参数 ...");
+        try
+        {
+            bool ok = await Task.Run(() =>
+                OpCreate.ApplyNonCuttingToExisting(work.CAMSetup!, op, st, Log));
+            if (!ok)
+            {
+                MessageBox.Show("写回非切削参数失败：\r\n" + OpCreate.LastFailure +
+                    "\r\n\r\n详见 TRT 日志。", "修改失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+            }
+            Log($"[完成] 工序 {op.Name} 的非切削参数已更新并重新生成刀路");
+        }
+        finally
+        {
+            SetBusy(false);
+        }
     }
 
     private async void OpenOperationWindow()
@@ -708,17 +834,17 @@ public sealed partial class MainForm : Form
 
         try
         {
-          bool ok =  await Task.Run(() =>
-            {
-                Part? work = session.Parts.Work;
-                if (work == null) { Log("[失败] NX 里没有打开的部件"); return false; }
+            bool ok = await Task.Run(() =>
+              {
+                  Part? work = session.Parts.Work;
+                  if (work == null) { Log("[失败] NX 里没有打开的部件"); return false; }
 
-               return OpCreate.OnPart(session, work, typeName, subtypeName, st.OperationName,
-                    st.ToolName, st, body, Log, false, false, faces,
-                    blankTag: blankTag, checkTag: checkTag,
-                    boundaryTags: boundaryTags, floorTag: floorTag,
-                    trajectoryTags: trajectoryTags);
-            });
+                  return OpCreate.OnPart(session, work, typeName, subtypeName, st.OperationName,
+                     st.ToolName, st, body, Log, false, false, faces,
+                     blankTag: blankTag, checkTag: checkTag,
+                     boundaryTags: boundaryTags, floorTag: floorTag,
+                     trajectoryTags: trajectoryTags);
+              });
 
             if (!ok)
             {
@@ -731,8 +857,8 @@ public sealed partial class MainForm : Form
                 MessageBox.Show(msg, "创建刀路失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return;
             }
-          Log($"[完成] 工序 {st.OperationName} 已创建" +
-                (faces != null && faces.Count > 0 ? $"（切削区域 {faces.Count} 个集）" : ""));
+            Log($"[完成] 工序 {st.OperationName} 已创建" +
+                  (faces != null && faces.Count > 0 ? $"（切削区域 {faces.Count} 个集）" : ""));
         }
         catch (Exception ex)
         {

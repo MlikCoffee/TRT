@@ -12,8 +12,174 @@ namespace TRT;
 /// </summary>
 internal static class NativeNonCutting
 {
+    /// <summary>从原生 builder 读回的非切削参数（用于“修改已有原生工序”）</summary>
+    internal sealed class Values
+    {
+        public string ClosedType = "螺旋";
+        public string OpenType = "圆弧";
+        public string RetractType = "与进刀相同";
+        public string FinalRetractType = "与退刀相同";
+        public double HelixDiameter = 90; public string HelixDiameterUnit = "TOOL_PERCENT";
+        public double RampAngle = 15;
+        public double Height = 3; public string HeightFrom = "前一层";
+        public double ArcRadius = 50; public string ArcRadiusUnit = "TOOL_PERCENT";
+        public double ArcAngle = 90;
+        public double LeadLength = 5; public string LeadLengthUnit = "MM";
+        public double RetractLength = 5; public string RetractLengthUnit = "MM";
+        public double RetractArcRadius = 50; public string RetractArcRadiusUnit = "TOOL_PERCENT";
+        public double RetractArcAngle = 90;
+        public double SafeClearance = 10;
+
+        public ToolpathSettings ToSettings() => new ToolpathSettings
+        {
+            EngageClosed = ClosedType,
+            EngageOpen = OpenType,
+            RetractType = RetractType,
+            RetractFinalType = FinalRetractType,
+            EngageHelixDiameter = (decimal)HelixDiameter,
+            EngageHelixDiameterUnit = HelixDiameterUnit,
+            EngageRampAngle = (decimal)RampAngle,
+            EngageHeight = (decimal)Height,
+            EngageHeightFrom = HeightFrom,
+            EngageArcRadius = (decimal)ArcRadius,
+            EngageArcRadiusUnit = ArcRadiusUnit,
+            EngageArcAngle = (decimal)ArcAngle,
+            EngageLeadLength = (decimal)LeadLength,
+            EngageLeadLengthUnit = LeadLengthUnit,
+            RetractLength = (decimal)RetractLength,
+            RetractLengthUnit = RetractLengthUnit,
+            RetractArcRadius = (decimal)RetractArcRadius,
+            RetractArcRadiusUnit = RetractArcRadiusUnit,
+            RetractArcAngle = (decimal)RetractArcAngle,
+            SafeClearance = (decimal)SafeClearance
+        };
+    }
+
     public static bool AppliesTo(object builder) =>
         builder is PlanarMillingBuilder or CavityMillingBuilder or ZLevelMillingBuilder;
+
+    /// <summary>
+    /// 从原生 builder 的 NonCuttingBuilder 读回当前非切削参数。
+    /// 只读当前类型实际使用的字段（与 Apply 写入的字段对称）。
+    /// </summary>
+    public static Values? Read(object builder, Action<string>? log = null)
+    {
+        if (!AppliesTo(builder) || builder is not PlanarOperationBuilder planar)
+            return null;
+        try
+        {
+            NcmPlanarBuilder nc = planar.NonCuttingBuilder;
+            NcmPlanarEngRetBuilder c = nc.EngageClosedAreaBuilder;
+            NcmPlanarEngRetBuilder o = nc.EngageOpenAreaBuilder;
+            NcmPlanarEngRetBuilder r = nc.RetractAreaBuilder;
+            NcmPlanarEngRetBuilder f = nc.RetractFinalBuilder;
+
+            var v = new Values();
+            v.ClosedType = MapTypeToCn(c.EngRetType, closed: true);
+            v.OpenType = MapTypeToCn(o.EngRetType, closed: false);
+            v.RetractType = MapRetractToCn(r.EngRetType);
+            v.FinalRetractType = f.EngRetType == NcmPlanarEngRetBuilder.EngRetTypes.PlungeLift ? "抬刀" : "与退刀相同";
+
+            // 封闭侧：按当前类型读对应字段（与写入对称）
+            if (c.EngRetType == NcmPlanarEngRetBuilder.EngRetTypes.Helical)
+            {
+                v.HelixDiameter = c.DiameterBuilder.Value;
+                v.HelixDiameterUnit = UnitToAttr(c.DiameterBuilder);
+            }
+            if (c.EngRetType == NcmPlanarEngRetBuilder.EngRetTypes.Helical
+                || c.EngRetType == NcmPlanarEngRetBuilder.EngRetTypes.RampOnShape)
+            {
+                v.RampAngle = c.RampAngle;
+            }
+            if (c.EngRetType == NcmPlanarEngRetBuilder.EngRetTypes.Linear
+                || c.EngRetType == NcmPlanarEngRetBuilder.EngRetTypes.LinearRelativeCut)
+            {
+                v.LeadLength = c.LengthBuilder.Value;
+                v.LeadLengthUnit = UnitToAttr(c.LengthBuilder);
+            }
+            if (c.EngRetType == NcmPlanarEngRetBuilder.EngRetTypes.Arc)
+            {
+                v.ArcRadius = c.RadiusBuilder.Value;
+                v.ArcRadiusUnit = UnitToAttr(c.RadiusBuilder);
+                v.ArcAngle = c.ArcAngle;
+            }
+            v.Height = c.HeightBuilder.Value;
+            v.HeightFrom = c.HeightFrom == NcmPlanarEngRetBuilder.MeasureHeightFrom.CurrentLevel ? "当前层" : "前一层";
+
+            // 开放侧：SameAsClosed 时 NX 用封闭侧的值，这里同样回填封闭侧，界面才一致
+            bool openInherits = o.EngRetType == NcmPlanarEngRetBuilder.EngRetTypes.SameAsClosed;
+            if (o.EngRetType == NcmPlanarEngRetBuilder.EngRetTypes.Linear
+                || o.EngRetType == NcmPlanarEngRetBuilder.EngRetTypes.LinearRelativeCut)
+            {
+                v.LeadLength = openInherits ? c.LengthBuilder.Value : o.LengthBuilder.Value;
+                v.LeadLengthUnit = UnitToAttr(openInherits ? (InheritableDoubleBuilder)c.LengthBuilder : o.LengthBuilder);
+            }
+            if (o.EngRetType == NcmPlanarEngRetBuilder.EngRetTypes.Arc)
+            {
+                v.ArcRadius = openInherits ? c.RadiusBuilder.Value : o.RadiusBuilder.Value;
+                v.ArcRadiusUnit = UnitToAttr(openInherits ? (InheritableDoubleBuilder)c.RadiusBuilder : o.RadiusBuilder);
+                v.ArcAngle = openInherits ? c.ArcAngle : o.ArcAngle;
+            }
+            if (o.EngRetType == NcmPlanarEngRetBuilder.EngRetTypes.Helical)
+            {
+                v.HelixDiameter = openInherits ? c.DiameterBuilder.Value : o.DiameterBuilder.Value;
+                v.HelixDiameterUnit = UnitToAttr(openInherits ? (InheritableDoubleBuilder)c.DiameterBuilder : o.DiameterBuilder);
+            }
+
+            // 退刀
+            if (r.EngRetType == NcmPlanarEngRetBuilder.EngRetTypes.Linear)
+            {
+                v.RetractLength = r.LengthBuilder.Value;
+                v.RetractLengthUnit = UnitToAttr(r.LengthBuilder);
+            }
+            if (r.EngRetType == NcmPlanarEngRetBuilder.EngRetTypes.Arc)
+            {
+                v.RetractArcRadius = r.RadiusBuilder.Value;
+                v.RetractArcRadiusUnit = UnitToAttr(r.RadiusBuilder);
+                v.RetractArcAngle = r.ArcAngle;
+            }
+
+            v.SafeClearance = nc.ClearanceBuilder.SafeDistance;
+            log?.Invoke($"  读回原生非切削: 封闭={v.ClosedType} 开放={v.OpenType} 退刀={v.RetractType}/{v.FinalRetractType}"
+                + $"；高度={v.Height}mm/{v.HeightFrom}；安全距离={v.SafeClearance}mm");
+            return v;
+        }
+        catch (Exception ex)
+        {
+            Exception actual = ex.InnerException ?? ex;
+            log?.Invoke("  [警告] 读回原生非切削参数失败: " + actual.GetType().Name + ": " + actual.Message);
+            return null;
+        }
+    }
+
+    private static string MapTypeToCn(NcmPlanarEngRetBuilder.EngRetTypes t, bool closed) => t switch
+    {
+        NcmPlanarEngRetBuilder.EngRetTypes.Helical => "螺旋",
+        NcmPlanarEngRetBuilder.EngRetTypes.RampOnShape => "沿形状斜进刀",
+        NcmPlanarEngRetBuilder.EngRetTypes.PlungeLift => "插削",
+        NcmPlanarEngRetBuilder.EngRetTypes.Linear => "线性",
+        NcmPlanarEngRetBuilder.EngRetTypes.LinearRelativeCut => "线性-相对于切削",
+        NcmPlanarEngRetBuilder.EngRetTypes.Arc => "圆弧",
+        NcmPlanarEngRetBuilder.EngRetTypes.None => "无",
+        NcmPlanarEngRetBuilder.EngRetTypes.SameAsClosed => closed ? "螺旋" : "与封闭区域相同",
+        _ => closed ? "螺旋" : "圆弧"
+    };
+
+    private static string MapRetractToCn(NcmPlanarEngRetBuilder.EngRetTypes t) => t switch
+    {
+        NcmPlanarEngRetBuilder.EngRetTypes.SameAsEngage => "与进刀相同",
+        NcmPlanarEngRetBuilder.EngRetTypes.Linear => "线性",
+        NcmPlanarEngRetBuilder.EngRetTypes.Arc => "圆弧",
+        NcmPlanarEngRetBuilder.EngRetTypes.PlungeLift => "抬刀",
+        _ => "与进刀相同"
+    };
+
+    private static string UnitToAttr(InheritableDoubleBuilder b)
+    {
+        if (b is InheritableToolDepBuilder tb && tb.Intent == ParamValueIntent.ToolDep)
+            return "TOOL_PERCENT";
+        return "MM";
+    }
 
     public static bool Apply(object builder, ToolpathSettings st, Action<string> log)
     {

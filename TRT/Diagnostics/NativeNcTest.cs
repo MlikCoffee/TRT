@@ -633,6 +633,94 @@ internal static class NativeNcTest
         return Convert.ToInt32(edgeTag) != 0 && Convert.ToInt32(faceTag) != 0;
     }
 
+    /// <summary>
+    /// <summary>
+    /// 修改已有原生工序非切削参数的探针（--probe-edit-existing &lt;副本.prt&gt;）：
+    /// 建型腔铣 → 读回非切削参数 → 改若干值 → 写回 + 重新生成刀路 → 再读回校验。
+    /// </summary>
+    public static void ProbeEditExisting(string? partPath)
+    {
+        Action<string> log = Console.WriteLine;
+        try
+        {
+            if (string.IsNullOrWhiteSpace(partPath)) { log("用法: TRT.exe --probe-edit-existing <副本.prt>"); return; }
+            partPath = partPath!.Trim('"');
+            NxRemoting.Connect(NxRemoting.DefaultPort, log);
+            Session s = NxRemoting.Session!;
+            Part w = OpenOrGet(s, partPath);
+            s.Parts.SetWork(w);
+            CAMSetup? setup = w.CAMSetup;
+            if (setup == null) { log("[失败] 不是加工部件"); return; }
+
+            bool allOk = true;
+            log("=== 建型腔铣工序（不生成）===");
+            var st = Base("TRT_EDIT_TEST", "型腔铣");
+            bool created = OpCreate.OnPart(s, w, "mill_contour", "CAVITY_MILL", "TRT_EDIT_TEST", "D12",
+                st, default, log, skipGenerate: true);
+            if (!created) { log("[失败] 创建工序失败: " + OpCreate.LastFailure); log("RESULT: FAIL"); return; }
+            CamOperation op = setup.CAMOperationCollection.ToArray().OfType<CamOperation>()
+        .First(x => x.Name.StartsWith("TRT_EDIT_TEST", StringComparison.OrdinalIgnoreCase));
+
+            log("=== 1) 读回当前非切削参数 ===");
+            NativeNonCutting.Values? before = OpCreate.ReadNonCutting(setup, op, log);
+            if (before == null) { log("[失败] 读回失败"); log("RESULT: FAIL"); return; }
+            log($"  读回: 封闭={before.ClosedType} 开放={before.OpenType} 退刀={before.RetractType}/{before.FinalRetractType}"
+        + $" 高度={F(before.Height)}/{before.HeightFrom} 安全距离={F(before.SafeClearance)}");
+
+            log("=== 2) 修改参数并写回（同时重新生成刀路）===");
+            var st2 = before.ToSettings();
+            st2.EngageOpen = "线性";
+            st2.EngageLeadLength = 4m;
+            st2.EngageLeadLengthUnit = "MM";
+            st2.EngageHeight = 5.5m;
+            st2.EngageHeightFrom = "当前层";
+            st2.RetractType = "线性";
+            st2.RetractLength = 3.5m;
+            st2.RetractLengthUnit = "MM";
+            st2.SafeClearance = 11m;
+            bool wrote = OpCreate.ApplyNonCuttingToExisting(setup, op, st2, log);
+            if (!wrote) { log("[失败] 写回失败: " + OpCreate.LastFailure); allOk = false; }
+
+            log("=== 3) 再读回校验 ===");
+            NativeNonCutting.Values? after = OpCreate.ReadNonCutting(setup, op, log);
+            if (after == null) { log("[失败] 写回后读回失败"); allOk = false; }
+            else
+            {
+                void Chk(string name, object actual, object expect)
+                {
+                    bool ok = Equals(actual, expect);
+                    if (!ok) allOk = false;
+                    log($"  {name}={actual}（预期 {expect}）{Mark(ok)}");
+                }
+                Chk("开放进刀", after.OpenType, "线性");
+                Chk("开放线性长度", F(after.LeadLength), F(4));
+                Chk("开放线性单位", after.LeadLengthUnit, "MM");
+                Chk("高度", F(after.Height), F(5.5));
+                Chk("高度起点", after.HeightFrom, "当前层");
+                Chk("退刀类型", after.RetractType, "线性");
+                Chk("退刀线性长度", F(after.RetractLength), F(3.5));
+                Chk("安全距离", F(after.SafeClearance), F(11));
+            }
+
+            log("=== 4) 刀路重新生成检查 ===");
+            double len = double.NaN;
+            try { len = op.GetToolpathLength(); } catch { }
+            bool lenOk = !double.IsNaN(len) && len > 0;
+            log($"  刀轨长度={F(len)} {Mark(lenOk)}");
+            allOk &= lenOk;
+
+            log("RESULT: " + (allOk ? "PASS" : "FAIL"));
+            s.Parts.SaveAll(out _, out _);
+            s.Parts.CloseAll(BasePart.CloseModified.CloseModified, null);
+        }
+        catch (Exception ex)
+        {
+            Exception actual = ex.InnerException ?? ex;
+            log("[异常] " + actual.GetType().Name + ": " + actual.Message);
+            log("RESULT: FAIL");
+        }
+    }
+
     private static string Mark(bool ok) => ok ? "OK" : "FAIL";
     private static string F(double v) => v.ToString("0.###", CultureInfo.InvariantCulture);
 }

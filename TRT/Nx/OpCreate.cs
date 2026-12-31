@@ -543,6 +543,88 @@ internal static class OpCreate
     }
 
     /// <summary>
+    /// 读回已有原生工序（平面铣/型腔铣/等高轮廓铣）当前的非切削参数。
+    /// 用于「修改已有工序的非切削参数」入口：先读回填界面，用户改完再写回。
+    /// </summary>
+    public static NativeNonCutting.Values? ReadNonCutting(CAMSetup setup, NXOpen.CAM.Operation op,
+        Action<string> log)
+    {
+        object? builder = CreateMillBuilderForOp(setup, op, log);
+        if (builder == null)
+        {
+            log("[失败] 打不开该工序的原生 builder");
+            return null;
+        }
+        try
+        {
+            return NativeNonCutting.Read(builder, log);
+        }
+        finally
+        {
+            try { builder.GetType().GetMethod("Destroy", Type.EmptyTypes)?.Invoke(builder, null); } catch { }
+        }
+    }
+
+    /// <summary>
+    /// 修改“已有”原生工序（平面铣 / 型腔铣 / 等高轮廓铣）的非切削参数并重新生成刀路。
+    ///
+    /// 与新建流程的区别：工序已存在，只改 NonCuttingBuilder，不动几何/切削参数。
+    /// 只支持原生模板（有 NonCuttingBuilder）；全功能加工（MILL_USER）的非切削参数存在
+    /// TRT 属性里，本方法不处理（另议）。
+    /// </summary>
+    public static bool ApplyNonCuttingToExisting(CAMSetup setup, NXOpen.CAM.Operation op,
+        ToolpathSettings st, Action<string> log, bool regenerate = true)
+    {
+        LastFailure = "";
+        object? builder = CreateMillBuilderForOp(setup, op, log);
+        if (builder == null)
+        {
+            LastFailure = "打不开该工序的原生 builder（不是平面铣/型腔铣/等高轮廓铣？）";
+            log("[失败] " + LastFailure);
+            return false;
+        }
+        if (!NativeNonCutting.AppliesTo(builder))
+        {
+            LastFailure = "该工序没有原生非切削参数（只有平面铣/型腔铣/等高轮廓铣支持）";
+            log("[失败] " + LastFailure);
+            try { builder.GetType().GetMethod("Destroy", Type.EmptyTypes)?.Invoke(builder, null); } catch { }
+            return false;
+        }
+
+        try
+        {
+            log($"[修改已有工序] {op.Name}（{op.GetType().Name}）：写入非切削参数 ...");
+            NativeNonCutting.Apply(builder, st, log);
+
+            object? committed = builder.GetType().GetMethod("Commit", Type.EmptyTypes)?.Invoke(builder, null);
+            NXOpen.CAM.Operation opAfter = committed as NXOpen.CAM.Operation ?? op;
+            try { builder.GetType().GetMethod("Destroy", Type.EmptyTypes)?.Invoke(builder, null); } catch { }
+            builder = null;
+
+            if (!regenerate)
+            {
+                log($"[修改已有工序] {opAfter.Name} 非切削参数已写入（未生成刀路）");
+                return true;
+            }
+
+            log("正在重新生成刀路 ...");
+            setup.GenerateToolPath(new NXOpen.CAM.CAMObject[] { opAfter });
+            double len = 0;
+            try { len = opAfter.GetToolpathLength(); } catch { }
+            log($"[修改已有工序] {opAfter.Name} 已重新生成刀路，长度={len.ToString("0.####", CultureInfo.InvariantCulture)}");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Exception actual = ex.InnerException ?? ex;
+            LastFailure = "写回非切削参数/重新生成失败：" + actual.Message;
+            log("[失败] " + LastFailure);
+            try { builder?.GetType().GetMethod("Destroy", Type.EmptyTypes)?.Invoke(builder, null); } catch { }
+            return false;
+        }
+    }
+
+    /// <summary>
     /// B 新工序（MILL_USER）自己的参数 → 工序属性；Generate 时 udop() 读。
     ///   · 试验 DLL 现有：TRT_LEN / TRT_STEP / TRT_PASSES
     ///   · 新增切削层：TRT_Z_MODE / TRT_Z_VALUES（绝对）/ TRT_Z0 / TRT_ZSTEP / TRT_ZCOUNT（增量）

@@ -23,11 +23,13 @@ public sealed class OperationWindow : Form
     private readonly Panel _host;
     private readonly Dictionary<string, Panel> _pages = new();
     private readonly Label _hint;
+    /// <summary>编辑模式：只显示「非切削移动」页，用于改已有原生工序的非切削参数</summary>
+    private readonly bool _editOnly;
 
     private TextBox _txtName = null!;
     private ComboBox _cmbType = null!, _cmbTool = null!, _cmbPattern = null!, _cmbStepType = null!;
     private Label _lblStep = null!;
-        // 非切削移动（v3，NX 风格进退刀；全功能加工走 UDOP，原生模板写 NonCuttingBuilder）
+    // 非切削移动（v3，NX 风格进退刀；全功能加工走 UDOP，原生模板写 NonCuttingBuilder）
     private ComboBox _cmbClosedEntry = null!, _cmbOpenEntry = null!;
     private TextBox _txtEngageHelixDiameter = null!, _txtEngageRampAngle = null!, _txtEngageHeight = null!;
     private ComboBox _cmbEngageHelixDiameterUnit = null!, _cmbEngageHeightFrom = null!;
@@ -116,9 +118,14 @@ public sealed class OperationWindow : Form
     /// <summary>点了「应用」（不关窗口，只创建）</summary>
     public event EventHandler? ApplyRequested;
 
-    public OperationWindow()
+    /// <summary>
+    /// nonCuttingEditOnly=true：编辑模式——只显示「非切削移动」一页，用于修改
+    /// 已存在的原生工序（平面铣/型腔铣/等高轮廓铣）的非切削参数。
+    /// </summary>
+    public OperationWindow(bool nonCuttingEditOnly = false)
     {
-        Text = "创建工序";
+        _editOnly = nonCuttingEditOnly;
+        Text = nonCuttingEditOnly ? "编辑工序非切削参数" : "创建工序";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(1000, 800);
         MinimumSize = new Size(840, 680);
@@ -206,7 +213,18 @@ public sealed class OperationWindow : Form
         };
         btnCancel.Click += (_, _) => { DialogResult = DialogResult.Cancel; Close(); };
 
-        _nav.SelectedIndex = 0;
+        if (_editOnly)
+        {
+            // 编辑模式：只有「非切削移动」一页；隐藏左侧分类，主按钮变成「应用参数」
+            btnOk.Text = "应用参数";
+            btnApply.Visible = false;
+            _nav.Visible = false;
+            _hint.Text = "编辑模式：这里改的是已有原生工序（平面铣/型腔铣/等高轮廓铣）的非切削移动参数，"
+                + "点「应用参数」写回 NX 并重新生成刀路。";
+            SwitchPage("非切削移动");
+        }
+
+        _nav.SelectedIndex = _editOnly ? 5 : 0;   // 5 = 非切削移动
         Theme.Apply(this);
 
         // 防止窗口跑到屏幕外（多显示器/缩放时 CenterScreen 也不一定稳）
@@ -1708,6 +1726,71 @@ public sealed class OperationWindow : Form
             FeedRate = ParseDec(_txtFeed.Text, 1000)
         };
     }
+
+    /// <summary>
+    /// 编辑模式专用：只取「非切削移动」页的参数（改已有原生工序时用，
+    /// 其它页的切削参数不在本次范围内）。
+    /// </summary>
+    public ToolpathSettings GetNonCuttingSettings() => new ToolpathSettings
+    {
+        EngageClosed = _cmbClosedEntry?.SelectedItem?.ToString() ?? "螺旋",
+        EngageOpen = _cmbOpenEntry?.SelectedItem?.ToString() ?? "圆弧",
+        EngageHelixDiameter = ParseDecInRange(_txtEngageHelixDiameter?.Text, 90m, 0.01m, 10000m),
+        EngageHelixDiameterUnit = UnitToAttr(_cmbEngageHelixDiameterUnit),
+        EngageRampAngle = ParseDecInRange(_txtEngageRampAngle?.Text, 15m, 0.01m, 89.99m),
+        EngageHeight = ParseDecInRange(_txtEngageHeight?.Text, 3m, 0m, 10000m),
+        EngageHeightFrom = _cmbEngageHeightFrom?.SelectedItem?.ToString() ?? "前一层",
+        EngageArcRadius = ParseDecInRange(_txtEngageArcRadius?.Text, 50m, 0.01m, 10000m),
+        EngageArcRadiusUnit = UnitToAttr(_cmbEngageArcRadiusUnit),
+        EngageArcAngle = ParseDecInRange(_txtEngageArcAngle?.Text, 90m, 0.01m, 180m),
+        EngageLeadLength = ParseDecInRange(_txtEngageLeadLength?.Text, 5m, 0.01m, 10000m),
+        EngageLeadLengthUnit = UnitToAttr(_cmbEngageLeadLengthUnit),
+        RetractType = _cmbRetractType?.SelectedItem?.ToString() ?? "与进刀相同",
+        RetractFinalType = _cmbRetractFinalType?.SelectedItem?.ToString() ?? "与退刀相同",
+        RetractLength = ParseDecInRange(_txtRetractLength?.Text, 5m, 0.01m, 10000m),
+        RetractLengthUnit = UnitToAttr(_cmbRetractLengthUnit),
+        RetractArcRadius = ParseDecInRange(_txtRetractArcRadius?.Text, 50m, 0.01m, 10000m),
+        RetractArcRadiusUnit = UnitToAttr(_cmbRetractArcRadiusUnit),
+        RetractArcAngle = ParseDecInRange(_txtRetractArcAngle?.Text, 90m, 0.01m, 180m),
+        SafeClearance = ParseDecInRange(_txtSafeClearance?.Text, 10m, 0.01m, 10000m)
+    };
+
+    /// <summary>编辑模式：把读回的原生非切削参数填进控件</summary>
+    internal void LoadNonCutting(NativeNonCutting.Values v)
+    {
+        if (v == null) return;
+        Select(_cmbClosedEntry, v.ClosedType);
+        Select(_cmbOpenEntry, v.OpenType);
+        Select(_cmbRetractType, v.RetractType);
+        Select(_cmbRetractFinalType, v.FinalRetractType);
+        Select(_cmbEngageHeightFrom, v.HeightFrom);
+        Select(_cmbEngageHelixDiameterUnit, v.HelixDiameterUnit);
+        Select(_cmbEngageArcRadiusUnit, v.ArcRadiusUnit);
+        Select(_cmbEngageLeadLengthUnit, v.LeadLengthUnit);
+        Select(_cmbRetractLengthUnit, v.RetractLengthUnit);
+        Select(_cmbRetractArcRadiusUnit, v.RetractArcRadiusUnit);
+        _txtEngageHelixDiameter.Text = Fmt(v.HelixDiameter);
+        _txtEngageRampAngle.Text = Fmt(v.RampAngle);
+        _txtEngageHeight.Text = Fmt(v.Height);
+        _txtEngageArcRadius.Text = Fmt(v.ArcRadius);
+        _txtEngageArcAngle.Text = Fmt(v.ArcAngle);
+        _txtEngageLeadLength.Text = Fmt(v.LeadLength);
+        _txtRetractLength.Text = Fmt(v.RetractLength);
+        _txtRetractArcRadius.Text = Fmt(v.RetractArcRadius);
+        _txtRetractArcAngle.Text = Fmt(v.RetractArcAngle);
+        _txtSafeClearance.Text = Fmt(v.SafeClearance);
+        UpdateNonCuttingEnabled();
+    }
+
+    private static void Select(ComboBox? cb, string text)
+    {
+        if (cb == null) return;
+        int i = cb.Items.IndexOf(text);
+        if (i >= 0) cb.SelectedIndex = i;
+    }
+
+    private static string Fmt(double v) =>
+        v.ToString("0.####", CultureInfo.InvariantCulture);
 
     /// <summary>刀具切换时回填转速/进给（由调用方按刀具库查好后调用）</summary>
     public void ApplyToolParams(decimal? rpm, decimal? feed, decimal? depth)

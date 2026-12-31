@@ -324,6 +324,14 @@ class Program
             return;
         }
 
+        // 修改已有原生工序非切削参数探针（--probe-edit-existing <副本.prt>）
+        if (args.Length >= 2 && args[0].Equals("--probe-edit-existing", StringComparison.OrdinalIgnoreCase))
+        {
+            try { NativeNcTest.ProbeEditExisting(args[1]); }
+            catch (Exception ex) { Console.WriteLine(">>> 异常: " + ex.GetType().Name + " " + ex.Message); }
+            return;
+        }
+
         // 刀具侧探针：平面铣边界读回 + 全功能加工轨迹偏移（--probe-toolside <副本.prt>）
         if (args.Length >= 2 && args[0].Equals("--probe-toolside", StringComparison.OrdinalIgnoreCase))
         {
@@ -348,10 +356,17 @@ class Program
                 var p = new PathParams
                 {
                     Mode = PathMode.Raster,
-                    StartX = 0, StartY = 0, StartZ = 0,
-                    Length = 200, Width = 150, Pitch = 3, AngleDeg = 0,
-                    Layers = 2, LayerHeight = 1.0,
-                    Feed = 800, Rpm = 1500
+                    StartX = 0,
+                    StartY = 0,
+                    StartZ = 0,
+                    Length = 200,
+                    Width = 150,
+                    Pitch = 3,
+                    AngleDeg = 0,
+                    Layers = 2,
+                    LayerHeight = 1.0,
+                    Feed = 800,
+                    Rpm = 1500
                 };
 
                 Console.WriteLine("参数: " + p);
