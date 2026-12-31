@@ -510,24 +510,33 @@ internal static class NativeNcTest
             bool allOk = true;
 
             // ---- 1. 平面铣边界读回 ----
-            log("=== 平面铣刀具侧：边界成员 ToolPosition 读回（0=对中/1=左/2=右）===");
-            var planarCases = new (string side, int posExp)[]
+            // NX 模型：集合级 ToolSide（InsideOrLeft/OutsideOrRight）管左/右；成员级 ToolPosition 管对中(0)/相切(1)。
+            log("=== 平面铣刀具侧：集合 ToolSide + 成员 ToolPosition 读回 ===");
+            var planarCases = new (string side, bool expectRight, int posExp)[]
             {
-                ("开", 0),
-                ("左侧", 1),
-                ("右侧", 2)
+                ("开", false, 0),
+                ("左侧", false, 1),
+                ("右侧", true, 1)
             };
-            foreach (var (side, posExp) in planarCases)
+            if (!TryFindTopBottomFaces(w, out _, out Tag bottomFaceTag))
+            {
+                log("[失败] 没找到底面");
+                return;
+            }
+            double bottomZ = GetFaceZ(bottomFaceTag);
+            double pLenOn = double.NaN, pLenLeft = double.NaN, pLenRight = double.NaN;
+            foreach (var (side, expectRight, posExp) in planarCases)
             {
                 var st = Base("TRT_TS_PLANAR", "平面铣");
                 st.ToolSide = side;
                 st.OperationName = "TRT_TS_PLANAR_" + side;
                 bool ok = OpCreate.OnPart(s, w, "mill_planar", "PLANAR_MILL", st.OperationName, "D12",
-                    st, default, log, skipGenerate: true, boundaryTags: new[] { edgeTag });
+                    st, default, log, skipGenerate: false, boundaryTags: new[] { edgeTag },
+                    floorTag: bottomFaceTag);
                 if (!ok) { log($"  [失败] {side}: {OpCreate.LastFailure}"); allOk = false; continue; }
-                object? b = setup.CAMOperationCollection.CreatePlanarMillingBuilder(
-                    setup.CAMOperationCollection.ToArray().OfType<CamOperation>()
-                        .First(x => x.Name.StartsWith(st.OperationName, StringComparison.OrdinalIgnoreCase)));
+                CamOperation planarOp = setup.CAMOperationCollection.ToArray().OfType<CamOperation>()
+                    .First(x => x.Name.StartsWith(st.OperationName, StringComparison.OrdinalIgnoreCase));
+                object? b = setup.CAMOperationCollection.CreatePlanarMillingBuilder(planarOp);
                 try
                 {
                     var pb = (PlanarMillingBuilder)b;
@@ -536,15 +545,34 @@ internal static class NativeNcTest
                     if (bs.BoundaryMemberList.Length > 0 &&
                         bs.BoundaryMemberList.FindItem(0) is BoundaryMemberSetPlanarMill bm)
                         actualPos = bm.ToolPosition;
-                    bool ok2 = actualPos == posExp;
-                    log($"  [{side}] 成员 ToolPosition={actualPos}（预期 {posExp}）{Mark(ok2)}");
+                    var expectSide = expectRight
+                        ? BoundarySet.ToolSideTypes.OutsideOrRight
+                        : BoundarySet.ToolSideTypes.InsideOrLeft;
+                    bool ok2 = bs.ToolSide == expectSide && actualPos == posExp;
+                    log($"  [{side}] ToolSide={bs.ToolSide}（预期 {expectSide}） 成员 ToolPosition={actualPos}（预期 {posExp}）{Mark(ok2)}");
                     allOk &= ok2;
                 }
                 finally
                 {
                     try { b?.GetType().GetMethod("Destroy", Type.EmptyTypes)?.Invoke(b, null); } catch { }
                 }
+
+                // 生成刀路后：量刀轨点到边线的水平距离（仅信息参考，不断言——不同部件边为曲线时此值无固定含义）
+                double med = -1; int leftCnt = 0, rightCnt = 0;
+                if (MeasureToolSideOffset(planarOp, edgeTag, bottomZ, out med, out leftCnt, out rightCnt))
+                    log($"  [{side}] 参考: 刀轨到边线水平距离中位={med:0.###}mm，左={leftCnt} 右={rightCnt}");
+                double glen = 0;
+                try { glen = planarOp.GetToolpathLength(); } catch { }
+                if (side == "开") pLenOn = glen; else if (side == "左侧") pLenLeft = glen; else pLenRight = glen;
             }
+            // 集合级 ToolSide 生效的期望：三种刀具侧生成的刀轨不全相同（右侧不再等同开=对中）
+            if (!double.IsNaN(pLenOn) && !double.IsNaN(pLenLeft) && !double.IsNaN(pLenRight))
+            {
+                bool differ = Math.Abs(pLenOn - pLenLeft) > 1e-3 || Math.Abs(pLenOn - pLenRight) > 1e-3;
+                log($"  平面铣刀轨长度: 开={F(pLenOn)} 左侧={F(pLenLeft)} 右侧={F(pLenRight)}；右侧已不同于开（非对中）: {Mark(differ)}");
+                allOk &= differ;
+            }
+            else allOk = false;
 
             // ---- 2. 全功能加工偏移 ----
             log("=== 全功能加工刀具侧：UDOP 偏移 + 刀轨长度 ===");
@@ -582,9 +610,10 @@ internal static class NativeNcTest
             }
             else
             {
+                // 仅信息参考：直线边平移后长度不变；曲线边偏移后长度会变，所以不做硬性断言。
                 bool same = Math.Abs(lenOn - lenLeft) <= 1e-3 && Math.Abs(lenOn - lenRight) <= 1e-3;
-                log($"  长度一致性（直线平移长度不变）: 开={F(lenOn)} 左={F(lenLeft)} 右={F(lenRight)} {Mark(same)}");
-                allOk &= same;
+                log($"  [参考] 刀轨长度: 开={F(lenOn)} 左={F(lenLeft)} 右={F(lenRight)}" +
+                    (same ? "（直线平移长度不变）" : "（曲线偏移后长度不同属正常）"));
             }
             string logTail = "";
             try
@@ -619,14 +648,22 @@ internal static class NativeNcTest
     {
         edgeTag = default;
         faceTag = default;
+        double bestLen = -1;
         try
         {
             foreach (TaggedObject bo in w.Bodies.ToArray())
             {
                 if (bo is not Body b) continue;
-                foreach (Edge e in b.GetEdges()) { edgeTag = e.Tag; break; }
-                foreach (Face f in b.GetFaces()) { faceTag = f.Tag; break; }
-                if (Convert.ToInt32(edgeTag) != 0 && Convert.ToInt32(faceTag) != 0) return true;
+                if (Convert.ToInt32(faceTag) == 0)
+                {
+                    foreach (Face f in b.GetFaces()) { faceTag = f.Tag; break; }
+                }
+                foreach (Edge e in b.GetEdges())
+                {
+                    double len = 0;
+                    try { len = e.GetLength(); } catch { }
+                    if (len > bestLen) { bestLen = len; edgeTag = e.Tag; }
+                }
             }
         }
         catch { }
@@ -916,6 +953,99 @@ internal static class NativeNcTest
             log("  [警告] 读刀轨事件失败: " + actual.GetType().Name + ": " + actual.Message);
             return -1;
         }
+    }
+
+    /// <summary>取面数据点 Z（AskFaceData）</summary>
+    private static double GetFaceZ(Tag faceTag)
+    {
+        try
+        {
+            NXOpen.UF.UFSession? uf = NxRemoting.Uf;
+            if (uf == null) return double.NaN;
+            double[] pt = new double[3], dir = new double[3], box = new double[6];
+            uf.Modl.AskFaceData(faceTag, out int ft, pt, dir, box, out double r, out double rd, out int nd);
+            return pt[2];
+        }
+        catch { return double.NaN; }
+    }
+
+    /// <summary>
+    /// 测量平面铣刀轨相对边界边线的水平偏移：
+    /// 取刀轨最低 Z 层（切削层）的点，求到边线（离散折线）的最小水平距离中位数，
+    /// 并用叉积统计点位于边前进方向的左侧/右侧数量。
+    /// 对中（开）≈0mm；左侧/右侧相切 ≈ 刀具半径 6mm（D12）。
+    /// </summary>
+    private static bool MeasureToolSideOffset(CamOperation op, Tag edgeTag, double floorZ,
+        out double median, out int leftCnt, out int rightCnt)
+    {
+        median = -1; leftCnt = 0; rightCnt = 0;
+        try
+        {
+            NXOpen.UF.UFSession? uf = NxRemoting.Uf;
+            if (uf == null) return false;
+            int num = 0;
+            double[]? epts = null;
+            try { uf.Modl.AskCurvePoints(edgeTag, 0.05, 0.1, 0.0, out num, out epts); } catch { }
+            if (epts == null || num < 2) return false;
+            var edge = new List<(double x, double y)>();
+            for (int k = 0; k < num; k++) edge.Add((epts[k * 3], epts[k * 3 + 1]));
+
+            NXOpen.CAM.Path? path = op.GetPath();
+            if (path == null) return false;
+            var pts = new List<(double x, double y, double z)>();
+            NXOpen.CAM.PathEvent? ev = path.GetFirstEvent();
+            int guard = 0;
+            while (ev != null && guard++ < 200000)
+            {
+                try
+                {
+                    NXOpen.CAM.PathLinearMotion? lm = path.GetLinearMotion(ev);
+                    if (lm != null) pts.Add((lm.EndPoint.X, lm.EndPoint.Y, lm.EndPoint.Z));
+                    else
+                    {
+                        NXOpen.CAM.PathCircularMotion? cm = path.GetCircularMotion(ev);
+                        if (cm != null) pts.Add((cm.EndPoint.X, cm.EndPoint.Y, cm.EndPoint.Z));
+                    }
+                }
+                catch { }
+                try { ev = ev.GetNext(); } catch { ev = null; }
+            }
+            if (pts.Count == 0) return false;
+            // 取刀轨里出现次数最多的 Z（=切削层），不要用 minZ（可能是零星快速/安全点）
+            double cutZ = pts.GroupBy(p => Math.Round(p.z, 3))
+                .OrderByDescending(g => g.Count()).First().Key;
+            var cut = pts.Where(p => Math.Abs(p.z - cutZ) < 0.01).ToList();
+            if (cut.Count == 0) return false;
+
+            var dists = new List<double>();
+            foreach (var q in cut)
+            {
+                double best = double.MaxValue;
+                int bestSign = 0;
+                for (int i = 0; i + 1 < edge.Count; i++)
+                {
+                    double ax = edge[i].x, ay = edge[i].y, bx = edge[i + 1].x, by = edge[i + 1].y;
+                    double dx = bx - ax, dy = by - ay;
+                    double len2 = dx * dx + dy * dy;
+                    if (len2 < 1e-12) continue;
+                    double t = ((q.x - ax) * dx + (q.y - ay) * dy) / len2;
+                    t = Math.Max(0, Math.Min(1, t));
+                    double px = ax + t * dx, py = ay + t * dy;
+                    double d = Math.Sqrt((q.x - px) * (q.x - px) + (q.y - py) * (q.y - py));
+                    if (d < best) { best = d; bestSign = dx * (q.y - ay) - dy * (q.x - ax) > 0 ? 1 : -1; }
+                }
+                if (best < double.MaxValue)
+                {
+                    dists.Add(best);
+                    if (bestSign > 0) leftCnt++; else rightCnt++;
+                }
+            }
+            if (dists.Count == 0) return false;
+            dists.Sort();
+            median = dists[dists.Count / 2];
+            return true;
+        }
+        catch { return false; }
     }
 
     private static string Mark(bool ok) => ok ? "OK" : "FAIL";

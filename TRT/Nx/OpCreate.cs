@@ -1385,6 +1385,16 @@ internal static class OpCreate
 
             bs.BoundaryType = BoundarySet.BoundaryTypes.Open;
             string side = (toolSide ?? "").Trim();
+            // 刀具侧（NX 2606 实测/用户反馈）：
+            //   · 集合级 BoundarySet.ToolSide 管 左/右 （InsideOrLeft / OutsideOrRight）
+            //   · 成员级 BoundaryMemberSetPlanarMill.ToolPosition 管 对中/相切（0=On 对中，1=Contact 相切）
+            //   集合级属性要在 AppendCurves 之前设（AppendCurves 后设会报“试图使用不活动的对象”）。
+            bool toRight = side == "右侧";
+            bool toCenter = side == "开";
+            bs.ToolSide = toRight
+                ? BoundarySet.ToolSideTypes.OutsideOrRight
+                : BoundarySet.ToolSideTypes.InsideOrLeft;
+            string sideEnumText = bs.ToolSide.ToString();   // Commit 后 bs 失效，提前取字符串供日志用
 
             // 顶部平面（刀路 Z 顶点）：
             //   NX 平面铣没有独立的 “TopPlane” 属性——顶面是通过**部件边界的“平面: 指定”**
@@ -1430,14 +1440,8 @@ internal static class OpCreate
                 return false;
             }
 
-            // 刀具侧（NX 平面铣的“刀具位置”在边界成员上，不在 BoundarySet 上）：
-            //   开（对中）=0；左侧=1；右侧=2；默认（含未知值）保持原有左/相切行为=1。
-            int toolPosition = side switch
-            {
-                "开" => 0,
-                "右侧" => 2,
-                _ => 1
-            };
+            // 成员级 ToolPosition：对中(0)/相切(1)；左/右已由上面集合级 ToolSide 决定。
+            int toolPosition = toCenter ? 0 : 1;
             for (int m = 0; m < members; m++)
             {
                 if (bs.BoundaryMemberList.FindItem(m) is BoundaryMemberSetPlanarMill bm)
@@ -1468,13 +1472,19 @@ internal static class OpCreate
             }
 
             log($"  [平面铣] 部件边界已写入工序: {curves.Count} 条曲线 / {members} 段"
-                + $"（开放 / 刀具位置={side}({(toolPosition == 0 ? "On 对中" : toolPosition == 1 ? "Left" : "Right")}) / 自动平面），读回确认");
+                + $"（开放 / 刀具侧={side}（{sideEnumText}）/ 刀具位置={(toCenter ? "On 对中" : "Contact 相切")} / 自动平面），读回确认");
             return true;
         }
         catch (Exception ex)
         {
             Exception actual = ex.InnerException ?? ex;
             log($"  [警告] 写平面铣边界失败: {actual.GetType().Name}: {actual.Message}");
+            try
+            {
+                string detail = actual.ToString().Replace("\r", "").Replace("\n", " | ");
+                log("    detail: " + detail.Substring(0, Math.Min(700, detail.Length)));
+            }
+            catch { }
             return false;
         }
         finally
