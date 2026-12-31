@@ -323,6 +323,15 @@ internal static class OpCreate
             ApplyFeedsAndDepth(setup, ref newOp, settings, log);
         }
 
+        // 平面铣：ApplyFeedsAndDepth 里设置切削层/步距时，NX 2606 可能把边界集的顶面 Plane 重置
+        // （实测：步距类型=刀具百分比时 Plane 变回底面 Z → 顶底重合，只有一层）。
+        // 在最终生成前重设顶面 Plane。
+        if (isPlanarMill && hasBoundary && Convert.ToInt32(topTag) != 0)
+        {
+            if (!EnsurePlanarTopPlane(setup, part, ref newOp, topTag, log))
+                log("  [警告] 顶面平面最终重设失败，分层可能不生效");
+        }
+
 
         // ---- 生成 ----
         if (skipGenerate)
@@ -1278,6 +1287,47 @@ internal static class OpCreate
             Exception actual = ex.InnerException ?? ex;
             log($"  [警告] 读取/创建底面平面失败: {actual.GetType().Name}: {actual.Message}");
             return false;
+        }
+    }
+
+    /// <summary>
+    /// 平面铣顶部平面“最终重设”：在切削层/步距等参数写完之后、生成之前再写一次顶面 Plane。
+    /// NX 2606 实测：步距类型=刀具百分比时，设置步距会把边界集的 Plane 重置（读回 Z=底面 Z）→ 分层失效只剩一层。
+    /// </summary>
+    private static bool EnsurePlanarTopPlane(CAMSetup setup, Part work, ref NXOpen.CAM.Operation op,
+        Tag topTag, Action<string> log)
+    {
+        PlanarMillingBuilder? builder = null;
+        try
+        {
+            builder = setup.CAMOperationCollection.CreatePlanarMillingBuilder(op);
+            BoundaryPlanarMill pb = builder.PartBoundary;
+            if (pb == null || pb.BoundaryList.Length == 0) return true;
+            BoundarySet? bs = pb.BoundaryList.FindItem(0);
+            if (bs == null) return true;
+            if (!TryCreatePlaneFromFace(work, topTag, log, out Plane? topPlane) || topPlane == null)
+                return false;
+            bs.Plane = topPlane;
+            bs.PlaneType = BoundarySet.PlaneTypes.UserDefined;
+            NXObject committed = builder.Commit();
+            if (committed is NXOpen.CAM.Operation opAfter) op = opAfter;
+            builder.Destroy();
+            builder = null;
+            log("  [平面铣] 顶面平面已在最终提交前重设（避免步距/切削层设置重置边界平面）");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Exception actual = ex.InnerException ?? ex;
+            log($"  [警告] 顶面平面最终重设失败: {actual.GetType().Name}: {actual.Message}");
+            return false;
+        }
+        finally
+        {
+            if (builder != null)
+            {
+                try { builder.Destroy(); } catch { }
+            }
         }
     }
 

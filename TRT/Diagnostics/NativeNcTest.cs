@@ -819,6 +819,13 @@ internal static class NativeNcTest
             st2.CutPattern = "轮廓";
             st2.DepthPerCut = 2m;              // 恒定每刀深度
             st2.CutDepthType = "恒定";
+            string layerSide = Environment.GetEnvironmentVariable("TRT_LAYER_SIDE") ?? "";
+            if (!string.IsNullOrWhiteSpace(layerSide)) st2.ToolSide = layerSide;
+            string layerDepth = Environment.GetEnvironmentVariable("TRT_LAYER_DEPTH") ?? "";
+            if (decimal.TryParse(layerDepth, out decimal pd) && pd > 0) st2.DepthPerCut = pd;
+            string layerStep = Environment.GetEnvironmentVariable("TRT_LAYER_STEP") ?? "";
+            if (layerStep == "percent") st2.StepoverType = "刀具百分比";
+            log($"  刀具侧={st2.ToolSide}，每刀深度={st2.DepthPerCut}mm，步距类型={st2.StepoverType}");
             bool created = OpCreate.OnPart(s, part, "mill_planar", "PLANAR_MILL", "TRT_LAYER_TEST", "D12",
                 st2, default, log, boundaryTags: new[] { edgeTag }, floorTag: bottomFace, topTag: topFace);
             if (!created)
@@ -924,7 +931,7 @@ internal static class NativeNcTest
         {
             NXOpen.CAM.Path? path = op.GetPath();
             if (path == null) { log("  [警告] 刀轨为空"); return -1; }
-            var zs = new HashSet<double>();
+            var zCount = new Dictionary<double, int>();
             NXOpen.CAM.PathEvent? ev = path.GetFirstEvent();
             int n = 0;
             while (ev != null && n < 200000)
@@ -933,19 +940,31 @@ internal static class NativeNcTest
                 try
                 {
                     NXOpen.CAM.PathLinearMotion? lm = path.GetLinearMotion(ev);
-                    if (lm != null) zs.Add(Math.Round(lm.EndPoint.Z, 3));
+                    if (lm != null)
+                    {
+                        double z = Math.Round(lm.EndPoint.Z, 3);
+                        int c; zCount.TryGetValue(z, out c); zCount[z] = c + 1;
+                    }
                     else
                     {
                         NXOpen.CAM.PathCircularMotion? cm = path.GetCircularMotion(ev);
-                        if (cm != null) zs.Add(Math.Round(cm.EndPoint.Z, 3));
+                        if (cm != null)
+                        {
+                            double z = Math.Round(cm.EndPoint.Z, 3);
+                            int c; zCount.TryGetValue(z, out c); zCount[z] = c + 1;
+                        }
                     }
                 }
                 catch { }
                 try { ev = ev.GetNext(); } catch { ev = null; }
             }
-            log($"  刀轨事件数={n}，不同 Z 数={zs.Count}"
-                + (zs.Count > 0 ? $"（Z {zs.Min()} .. {zs.Max()}）" : ""));
-            return zs.Count;
+            double len = 0;
+            try { len = op.GetToolpathLength(); } catch { }
+            string dist = string.Join(", ", zCount.OrderByDescending(kv => kv.Value).Take(8)
+                .Select(kv => $"{kv.Key}:{kv.Value}"));
+            log($"  刀轨长度={F(len)}；事件数={n}；不同 Z 数={zCount.Count}"
+                + (zCount.Count > 0 ? $"（Z {zCount.Keys.Min()} .. {zCount.Keys.Max()}；Top: {dist}）" : ""));
+            return zCount.Count;
         }
         catch (Exception ex)
         {
