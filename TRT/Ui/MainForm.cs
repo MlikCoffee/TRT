@@ -508,10 +508,12 @@ public sealed partial class MainForm : Form
         w.FacesSelectRequested += async (_, _) => await PickForOpWindow("area");
         w.BoundarySelectRequested += async (_, _) => await PickForOpWindow("boundary");
         w.FloorSelectRequested += async (_, _) => await PickForOpWindow("floor");
+        w.TopSelectRequested += async (_, _) => await PickForOpWindow("top");
         w.TrajectorySelectRequested += async (_, _) => await PickForOpWindow("trajectory");
         w.PointsPickRequested += async (_, _) => await PickCutLayerPoints();
         w.ApplyRequested += async (_, _) => await CreateFromOpWindow(w.LastSettings, w.LastCutSets,
-            w.LastBlankTag, w.LastCheckTag, w.LastBoundaryTags, w.LastFloorTag, w.LastTrajectoryTags);
+            w.LastBlankTag, w.LastCheckTag, w.LastBoundaryTags, w.LastFloorTag, w.LastTrajectoryTags,
+            w.LastTopTag);
 
         w.FormClosed += async (_, _) =>
         {
@@ -522,8 +524,9 @@ public sealed partial class MainForm : Form
             Tag[] bndTags = w.LastBoundaryTags;
             Tag flrTag = w.LastFloorTag;
             Tag[] trajTags = w.LastTrajectoryTags;
+            Tag topTag = w.LastTopTag;
             if (w.DialogResult == DialogResult.OK && st != null)
-                await CreateFromOpWindow(st, sets, bTag, cTag, bndTags, flrTag, trajTags);
+                await CreateFromOpWindow(st, sets, bTag, cTag, bndTags, flrTag, trajTags, topTag);
 
             _opWindow = null;
         };
@@ -565,7 +568,7 @@ public sealed partial class MainForm : Form
         if (_session == null) { Log("请先连接 NX。"); return; }
         if (_busy) return;
 
-        bool isFace = kind == "area" || kind == "floor";
+        bool isFace = kind == "area" || kind == "floor" || kind == "top";
         bool isBoundary = kind == "boundary";
         bool isTrajectory = kind == "trajectory";
 
@@ -576,6 +579,7 @@ public sealed partial class MainForm : Form
             "check" => "检查体",
             "boundary" => "边界（曲线/边）",
             "floor" => "底面（面）",
+            "top" => "顶面（面）",
             "trajectory" => "轨迹边（边/曲线）",
             _ => "切削区域"
         };
@@ -648,6 +652,15 @@ public sealed partial class MainForm : Form
                 string ftxt = $"{picked[0].GetType().Name} #{ftag}";
                 _opWindow?.SetFloor(ftag, ftxt);
                 Log($"已选择底面: {ftxt}");
+                return;
+            }
+
+            if (kind == "top")
+            {
+                Tag ttag = picked[0].Tag;
+                string ttxt = $"{picked[0].GetType().Name} #{ttag}";
+                _opWindow?.SetTop(ttag, ttxt);
+                Log($"已选择顶面（顶部平面 = 刀路 Z 顶点）: {ttxt}");
                 return;
             }
 
@@ -817,7 +830,7 @@ public sealed partial class MainForm : Form
     private async Task CreateFromOpWindow(ToolpathSettings? st, List<Tag[]>? cutSets,
                                           Tag blankTag, Tag checkTag,
                                           Tag[]? boundaryTags = null, Tag floorTag = default,
-                                          Tag[]? trajectoryTags = null)
+                                          Tag[]? trajectoryTags = null, Tag topTag = default)
     {
         if (st == null) return;
         if (_session == null) { Log("请先连接 NX。"); return; }
@@ -843,7 +856,7 @@ public sealed partial class MainForm : Form
                      st.ToolName, st, body, Log, false, false, faces,
                      blankTag: blankTag, checkTag: checkTag,
                      boundaryTags: boundaryTags, floorTag: floorTag,
-                     trajectoryTags: trajectoryTags);
+                     trajectoryTags: trajectoryTags, topTag: topTag);
               });
 
             if (!ok)

@@ -70,16 +70,17 @@ public sealed class OperationWindow : Form
     private Label _lblBlank = null!, _lblCheck = null!;
 
     // 平面铣专用：边界（曲线/边）+ 底面（面）
-    private Label _lblBoundary = null!, _lblFloor = null!;
+    private Label _lblBoundary = null!, _lblFloor = null!, _lblTop = null!;
     // 全功能加工专用：轨迹边（创建时离散写入工序属性快照，UDOP 按切削层生成轨迹）
     private Label _lblTrajectory = null!;
     private Panel? _geoPage;
     private string _mcsText = "";
     private string _blankText = "", _checkText = "";
     private bool _bodyLocked;   // 已有 WORKPIECE 部件：只读，不显示「选择」
-    private string _boundaryText = "", _floorText = "";
+    private string _boundaryText = "", _floorText = "", _topText = "";
     private NXOpen.Tag[] _boundaryTags = Array.Empty<NXOpen.Tag>();
     private NXOpen.Tag _floorTag;
+    private NXOpen.Tag _topTag;
     private ComboBox _cmbToolSide = null!;
     private string _trajectoryText = "";
     private NXOpen.Tag[] _trajectoryTags = Array.Empty<NXOpen.Tag>();
@@ -111,6 +112,9 @@ public sealed class OperationWindow : Form
 
     /// <summary>请求在 NX 里选择底面（面）</summary>
     public event EventHandler? FloorSelectRequested;
+
+    /// <summary>请求在 NX 里选择顶面（面；平面铣的顶部平面 = 刀路 Z 顶点，与底面分开才能分层）</summary>
+    public event EventHandler? TopSelectRequested;
 
     /// <summary>请求在 NX「点」对话框里选模型点（取 MCS 下的 Z）</summary>
     public event EventHandler? PointsPickRequested;
@@ -196,6 +200,7 @@ public sealed class OperationWindow : Form
             LastCheckTag = _checkTag;
             LastBoundaryTags = _boundaryTags;
             LastFloorTag = _floorTag;
+            LastTopTag = _topTag;
             LastTrajectoryTags = _trajectoryTags;
             DialogResult = DialogResult.OK;
             Close();
@@ -208,6 +213,7 @@ public sealed class OperationWindow : Form
             LastCheckTag = _checkTag;
             LastBoundaryTags = _boundaryTags;
             LastFloorTag = _floorTag;
+            LastTopTag = _topTag;
             LastTrajectoryTags = _trajectoryTags;
             ApplyRequested?.Invoke(this, EventArgs.Empty);
         };
@@ -533,7 +539,7 @@ public sealed class OperationWindow : Form
         bool abs = welding || _cmbZMode.SelectedIndex <= 0;
 
         _lblZMode.Visible = _cmbZMode.Visible = !welding;
-        _lblZValues.Text = welding ? "Z mm（焊接单层）" : "Z 列表 mm（逗号分隔）";
+        _lblZValues.Text = welding ? "Z mm（焊接单层）" : "Z mm（绝对，只切一层）";
         _lblZValues.Visible = _txtZValues.Visible = welding || abs;
         _btnPickZ.Visible = true;
         _btnPickZ.Location = new Point(630, (welding || abs) ? _txtZValues.Top : _txtZ0.Top);
@@ -554,8 +560,8 @@ public sealed class OperationWindow : Form
         {
             _lblZTip.Location = new Point(12, abs ? 130 : 268);
             _lblZTip.Text = "B 新工序（全功能加工）切削层：\r\n" +
-                "  · 绝对：填 Z 列表（相对 MCS，mm）；点「选模型点」取一个点的 Z 加入，多层就再点一次；\r\n" +
-                "  · 增量：起始 Z + 每层深度 + 层数；点「选模型点」取该点 Z 作为起始 Z；\r\n" +
+                "  · 绝对：只切一层，填一个 Z（相对 MCS，mm）；点「选模型点」取该点 Z（列表里有多个时取最高的那个）；\r\n" +
+                "  · 增量：多层用这个——起始 Z + 每层深度 + 层数；点「选模型点」取该点 Z 作为起始 Z；\r\n" +
                 "  · 现有试验线按每层 Z 各画一遍（层间下刀暂不接）；后续再接选边曲线 / 搅拌头联动。";
             _lblZPick.Location = new Point(12, abs ? 330 : 430);
         }
@@ -700,12 +706,15 @@ public sealed class OperationWindow : Form
     /// </summary>
     private void ResetTypeSpecificSelections(string newType)
     {
-        if (newType != "平面铣" && (_boundaryTags.Length > 0 || Convert.ToInt32(_floorTag) != 0))
+        if (newType != "平面铣" && (_boundaryTags.Length > 0 || Convert.ToInt32(_floorTag) != 0
+                                || Convert.ToInt32(_topTag) != 0))
         {
             _boundaryTags = Array.Empty<NXOpen.Tag>();
             _boundaryText = "";
             _floorTag = default;
             _floorText = "";
+            _topTag = default;
+            _topText = "";
         }
         if (newType != "全功能加工" && _trajectoryTags.Length > 0)
         {
@@ -743,6 +752,7 @@ public sealed class OperationWindow : Form
         _lblCheck = null!;
         _lblBoundary = null!;
         _lblFloor = null!;
+        _lblTop = null!;
         _lblTrajectory = null!;
         _gridSets = null!;
 
@@ -808,6 +818,23 @@ public sealed class OperationWindow : Form
             {
                 _lblFloor.Text = _floorText;
                 _lblFloor.ForeColor = Theme.Text;
+            }
+            y += 46;
+
+            // ---- 顶面（面）= 顶部平面（刀路 Z 顶点）----
+            // NX 平面铣没有独立 TopPlane 属性：顶面通过部件边界的“平面: 指定”给出
+            // （BoundarySet.Plane + PlaneType=UserDefined），底面是 Geometry.FloorPlane；
+            // 两者分开 + 恒定每刀深度才能自动分层（用户录制件 Record底面和顶面.cs 实证）。
+            _lblTop = MakeSlot(y);
+            var bt2 = MakePickButton(y, "选择");
+            bt2.Click += (_, _) => TopSelectRequested?.Invoke(this, EventArgs.Empty);
+            g.Controls.Add(RowLabel("顶面（面）", 12, y));
+            g.Controls.Add(_lblTop);
+            g.Controls.Add(bt2);
+            if (!string.IsNullOrEmpty(_topText))
+            {
+                _lblTop.Text = _topText;
+                _lblTop.ForeColor = Theme.Text;
             }
             y += 46;
 
@@ -1065,6 +1092,14 @@ public sealed class OperationWindow : Form
         if (_lblFloor != null) { _lblFloor.Text = text; _lblFloor.ForeColor = Theme.Text; }
     }
 
+    /// <summary>回填顶面（面）= 平面铣的顶部平面（刀路 Z 顶点）</summary>
+    public void SetTop(NXOpen.Tag tag, string text)
+    {
+        _topTag = tag;
+        _topText = text;
+        if (_lblTop != null) { _lblTop.Text = text; _lblTop.ForeColor = Theme.Text; }
+    }
+
     /// <summary>回填轨迹边（全功能加工，创建时离散写入工序属性快照）</summary>
     public void SetTrajectory(NXOpen.Tag[] tags, string text)
     {
@@ -1082,6 +1117,9 @@ public sealed class OperationWindow : Form
 
     /// <summary>底面（平面铣）—— Tag</summary>
     public NXOpen.Tag LastFloorTag { get; private set; }
+
+    /// <summary>顶面（平面铣顶部平面 = 刀路 Z 顶点）—— Tag</summary>
+    public NXOpen.Tag LastTopTag { get; private set; }
 
     /// <summary>轨迹边（全功能加工，创建时写入工序属性快照）—— 窗口关闭后仍可用</summary>
     public NXOpen.Tag[] LastTrajectoryTags { get; private set; } = Array.Empty<NXOpen.Tag>();
@@ -1674,6 +1712,18 @@ public sealed class OperationWindow : Form
         {
             List<double> zs = ParseZList(zText);
             zText = zs.Count > 0 ? zs[0].ToString("0.###", CultureInfo.InvariantCulture) : "0";
+        }
+        else if (IsAbsoluteZMode)
+        {
+            // 绝对模式只切一层（用户 2027-01-01 明确）：Z 列表里取最高的那个值作为刀路 Z；
+            // 多层请用增量模式（起始 Z + 每层深度 + 层数）。
+            // 这里不再把列表当多层，避免出现两条刀路。
+            List<double> zs = ParseZList(zText);
+            if (zs.Count > 0)
+            {
+                double one = zs.OrderByDescending(z => z).First();
+                zText = one.ToString("0.###", CultureInfo.InvariantCulture);
+            }
         }
 
         return new ToolpathSettings

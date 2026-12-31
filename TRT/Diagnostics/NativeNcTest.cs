@@ -721,6 +721,203 @@ internal static class NativeNcTest
         }
     }
 
+    /// <summary>
+    /// 分层探针（--probe-layers &lt;副本.prt&gt;）：
+    /// ① 绝对模式只切一层：UI 的 GetSettings 对 Z 列表取最高一个值（反射设置 _txtZValues 验证）；
+    /// ② 平面铣顶面/底面分层：设顶面（边界集 Plane=UserDefined）+ 底面（Geometry.FloorPlane）
+    ///    后生成刀路，统计刀轨里不同的 Z 层数（&gt;1 才算能分层）。
+    /// </summary>
+    public static void ProbeLayers(string? partPath)
+    {
+        Action<string> log = Console.WriteLine;
+        try
+        {
+            if (string.IsNullOrWhiteSpace(partPath)) { log("用法: TRT.exe --probe-layers <副本.prt>"); return; }
+            partPath = partPath!.Trim('"');
+            bool allOk = true;
+
+            // ---------- ① 绝对模式只切一层（UI 层行为）----------
+            log("=== ① 绝对模式只切一层（UI GetSettings）===");
+            try
+            {
+                var w = new OperationWindow();
+                var fld = typeof(OperationWindow).GetField("_txtZValues",
+                    System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                var cmb = typeof(OperationWindow).GetField("_cmbZMode",
+                    System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                (fld?.GetValue(w) as TextBox)!.Text = "55, 0";
+                (cmb?.GetValue(w) as ComboBox)?.SelectedIndex = 0;   // 绝对
+                ToolpathSettings st = w.GetSettings();
+                string zv = st.ZValues;
+                bool ok = zv.Trim() == "55";
+                log($"  Z 列表填 \"55, 0\" → GetSettings().ZValues = \"{zv}\"（预期 \"55\"）{Mark(ok)}");
+                allOk &= ok;
+                w.Dispose();
+            }
+            catch (Exception ex)
+            {
+                Exception actual = ex.InnerException ?? ex;
+                log("  [失败] UI 绝对模式检查异常: " + actual.GetType().Name + ": " + actual.Message);
+                allOk = false;
+            }
+
+            // ---------- ② 平面铣 顶面/底面 → 分层 ----------
+            NxRemoting.Connect(NxRemoting.DefaultPort, log);
+            Session s = NxRemoting.Session!;
+            Part part = OpenOrGet(s, partPath);
+            s.Parts.SetWork(part);
+            CAMSetup? setup = part.CAMSetup;
+            if (setup == null) { log("[失败] 不是加工部件"); log("RESULT: FAIL"); return; }
+
+            if (!TryFindEdgeFaceTags(part, out Tag edgeTag, out _)
+                || !TryFindTopBottomFaces(part, out Tag topFace, out Tag bottomFace))
+            {
+                log("[失败] 没找到边/顶面/底面");
+                log("RESULT: FAIL");
+                return;
+            }
+            log($"=== ② 平面铣 顶面/底面分层 ===\n  顶面 tag=#{Convert.ToInt32(topFace)}  底面 tag=#{Convert.ToInt32(bottomFace)}");
+
+            var st2 = Base("TRT_LAYER_TEST", "平面铣");
+            st2.CutPattern = "轮廓";
+            st2.DepthPerCut = 2m;              // 恒定每刀深度
+            st2.CutDepthType = "恒定";
+            bool created = OpCreate.OnPart(s, part, "mill_planar", "PLANAR_MILL", "TRT_LAYER_TEST", "D12",
+                st2, default, log, boundaryTags: new[] { edgeTag }, floorTag: bottomFace, topTag: topFace);
+            if (!created)
+            {
+                log("[失败] 创建平面铣失败: " + OpCreate.LastFailure);
+                log("RESULT: FAIL");
+                return;
+            }
+            CamOperation op = setup.CAMOperationCollection.ToArray().OfType<CamOperation>()
+                .First(x => x.Name.StartsWith("TRT_LAYER_TEST", StringComparison.OrdinalIgnoreCase));
+
+            // 读回两个平面，确认不重合
+            object? b = setup.CAMOperationCollection.CreatePlanarMillingBuilder(op);
+            try
+            {
+                var pb = (PlanarMillingBuilder)b;
+                double? floorZ = pb.Geometry.FloorPlane != null ? PlaneZ(pb.Geometry.FloorPlane) : null;
+                BoundarySet bs = pb.PartBoundary.BoundaryList.FindItem(0);
+                double? topZ = bs?.Plane != null ? PlaneZ(bs.Plane) : null;
+                log($"  读回: FloorPlane Z={F(floorZ ?? double.NaN)}；边界集 PlaneType={bs?.PlaneType}，Plane Z={F(topZ ?? double.NaN)}");
+                // 以“Plane 非空且 Z 与底面不同”为主判据（NX 2606 提交后 PlaneType 读回可能被规范化为 Automatic，
+                // 但 Plane 保留且顶层确实生效——实测刀轨分层 3 层）；PlaneType=UserDefined 作为参考。
+                bool planeOk = bs != null && floorZ.HasValue && topZ.HasValue
+                    && Math.Abs(floorZ.Value - topZ.Value) > 1e-6;
+                log($"  顶/底面不重合（顶面 Plane 已指定）: {Mark(planeOk)}（PlaneType={bs?.PlaneType}，仅参考）");
+                allOk &= planeOk;
+            }
+            catch (Exception ex)
+            {
+                Exception actual = ex.InnerException ?? ex;
+                log("  [警告] 读回平面异常: " + actual.GetType().Name + ": " + actual.Message);
+                allOk = false;
+            }
+            finally
+            {
+                try { b?.GetType().GetMethod("Destroy", Type.EmptyTypes)?.Invoke(b, null); } catch { }
+            }
+
+            int layers = CountPathLayers(op, log);
+            bool multiOk = layers > 1;
+            log($"  刀轨 Z 层数={layers}（>1 才算能分层）{Mark(multiOk)}");
+            allOk &= multiOk;
+
+            log("RESULT: " + (allOk ? "PASS" : "FAIL"));
+            s.Parts.SaveAll(out _, out _);
+            s.Parts.CloseAll(BasePart.CloseModified.CloseModified, null);
+        }
+        catch (Exception ex)
+        {
+            Exception actual = ex.InnerException ?? ex;
+            log("[异常] " + actual.GetType().Name + ": " + actual.Message);
+            log("RESULT: FAIL");
+        }
+    }
+
+    private static double? PlaneZ(Plane plane)
+    {
+        try
+        {
+            var pt = plane.Origin;
+            return new Point3d(pt.X, pt.Y, pt.Z).Z;
+        }
+        catch { return null; }
+    }
+
+    /// <summary>找部件里最高和最低的面（用于顶面/底面）</summary>
+    private static bool TryFindTopBottomFaces(Part w, out Tag topTag, out Tag bottomTag)
+    {
+        topTag = default;
+        bottomTag = default;
+        double topZ = double.MinValue, botZ = double.MaxValue;
+        NXOpen.UF.UFSession? uf = NxRemoting.Uf;
+        if (uf == null) return false;
+        try
+        {
+            foreach (TaggedObject bo in w.Bodies.ToArray())
+            {
+                if (bo is not Body b) continue;
+                foreach (Face f in b.GetFaces())
+                {
+                    try
+                    {
+                        double[] pt = new double[3], dir = new double[3], box = new double[6];
+                        uf.Modl.AskFaceData(f.Tag, out int ft, pt, dir, box,
+                            out double radius, out double radData, out int normDir);
+                        if (pt[2] > topZ) { topZ = pt[2]; topTag = f.Tag; }
+                        if (pt[2] < botZ) { botZ = pt[2]; bottomTag = f.Tag; }
+                    }
+                    catch { }
+                }
+            }
+        }
+        catch { }
+        bool ok = Convert.ToInt32(topTag) != 0 && Convert.ToInt32(bottomTag) != 0 && topZ - botZ > 1e-6;
+        if (ok) Console.WriteLine($"  找到顶面 Z={topZ} / 底面 Z={botZ}");
+        return ok;
+    }
+
+    /// <summary>统计刀轨里不同的 Z（=层数）</summary>
+    private static int CountPathLayers(CamOperation op, Action<string> log)
+    {
+        try
+        {
+            NXOpen.CAM.Path? path = op.GetPath();
+            if (path == null) { log("  [警告] 刀轨为空"); return -1; }
+            var zs = new HashSet<double>();
+            NXOpen.CAM.PathEvent? ev = path.GetFirstEvent();
+            int n = 0;
+            while (ev != null && n < 200000)
+            {
+                n++;
+                try
+                {
+                    NXOpen.CAM.PathLinearMotion? lm = path.GetLinearMotion(ev);
+                    if (lm != null) zs.Add(Math.Round(lm.EndPoint.Z, 3));
+                    else
+                    {
+                        NXOpen.CAM.PathCircularMotion? cm = path.GetCircularMotion(ev);
+                        if (cm != null) zs.Add(Math.Round(cm.EndPoint.Z, 3));
+                    }
+                }
+                catch { }
+                try { ev = ev.GetNext(); } catch { ev = null; }
+            }
+            log($"  刀轨事件数={n}，不同 Z 数={zs.Count}"
+                + (zs.Count > 0 ? $"（Z {zs.Min()} .. {zs.Max()}）" : ""));
+            return zs.Count;
+        }
+        catch (Exception ex)
+        {
+            Exception actual = ex.InnerException ?? ex;
+            log("  [警告] 读刀轨事件失败: " + actual.GetType().Name + ": " + actual.Message);
+            return -1;
+        }
+    }
+
     private static string Mark(bool ok) => ok ? "OK" : "FAIL";
     private static string F(double v) => v.ToString("0.###", CultureInfo.InvariantCulture);
 }

@@ -324,6 +324,14 @@ class Program
             return;
         }
 
+        // 分层探针：绝对模式只切一层 + 平面铣顶面/底面分层（--probe-layers <副本.prt>）
+        if (args.Length >= 2 && args[0].Equals("--probe-layers", StringComparison.OrdinalIgnoreCase))
+        {
+            try { NativeNcTest.ProbeLayers(args[1]); }
+            catch (Exception ex) { Console.WriteLine(">>> 异常: " + ex.GetType().Name + " " + ex.Message); }
+            return;
+        }
+
         // 修改已有原生工序非切削参数探针（--probe-edit-existing <副本.prt>）
         if (args.Length >= 2 && args[0].Equals("--probe-edit-existing", StringComparison.OrdinalIgnoreCase))
         {

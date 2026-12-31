@@ -33,7 +33,8 @@ internal static class OpCreate
                               Tag blankTag = default,
                               Tag checkTag = default,
                               Tag[]? boundaryTags = null,
-                              Tag floorTag = default,
+    Tag floorTag = default,
+    Tag topTag = default,
                               Tag[]? trajectoryTags = null)
     {
         _sess = session;    // 后面所有方法统一用这个，别用静态 GetSession()
@@ -189,6 +190,7 @@ internal static class OpCreate
             || Convert.ToInt32(floorTag) != 0;
         bool hasBoundary = isPlanarMill && boundaryTags != null && boundaryTags.Length > 0;
         bool hasFloor = isPlanarMill && Convert.ToInt32(floorTag) != 0;
+        bool hasTop = isPlanarMill && Convert.ToInt32(topTag) != 0;
         bool hasTrajectory = isFullFeatured && trajectoryTags != null && trajectoryTags.Length > 0;
         bool hasCutSets = faceSets != null && faceSets.Count > 0;
         if (!isPlanarMill && hasStalePlanar)
@@ -296,8 +298,8 @@ internal static class OpCreate
         // ---- 平面铣：边界（曲线/边）→ 工序自己的 PartBoundary ----
         // 实际用法：工序直接挂 WORKPIECE，在「指定部件边界」里选边；
         // 不需要在导航器里另建 MILL_BND 几何组（那是录制时的另一条流程）。
-        if (hasBoundary && !AssignPlanarBoundary(setup, ref newOp, boundaryTags!,
-                settings?.ToolSide ?? "开", log))
+        if (hasBoundary && !AssignPlanarBoundary(setup, part, ref newOp, boundaryTags!,
+                settings?.ToolSide ?? "开", topTag, log))
         {
             LastFailure = "平面铣部件边界未设置（PartBoundary 写入/读回失败）";
             log("[失败] " + LastFailure + "——已停止，不生成空刀路");
@@ -1346,8 +1348,8 @@ internal static class OpCreate
     ///   刀具侧（“刀具位置”）设在边界成员上：BoundaryMemberSetPlanarMill.ToolPosition
     ///   （录制实证：ToolPosition=0 为“对中”；平面铣成员刀具位置 On=0 / Left=1 / Right=2）
     /// </summary>
-    private static bool AssignPlanarBoundary(CAMSetup setup, ref NXOpen.CAM.Operation op,
-        Tag[] boundaryTags, string toolSide, Action<string> log)
+    private static bool AssignPlanarBoundary(CAMSetup setup, Part work, ref NXOpen.CAM.Operation op,
+        Tag[] boundaryTags, string toolSide, Tag topTag, Action<string> log)
     {
         PlanarMillingBuilder? builder = null;
         try
@@ -1383,7 +1385,33 @@ internal static class OpCreate
 
             bs.BoundaryType = BoundarySet.BoundaryTypes.Open;
             string side = (toolSide ?? "").Trim();
-            bs.PlaneType = BoundarySet.PlaneTypes.Automatic;
+
+            // 顶部平面（刀路 Z 顶点）：
+            //   NX 平面铣没有独立的 “TopPlane” 属性——顶面是通过**部件边界的“平面: 指定”**
+            //   给出的（BoundarySet.Plane + PlaneType=UserDefined）；底面则是 Geometry.FloorPlane。
+            //   两者分开 + 恒定每刀深度，NX 才能自动分层（用户录制件 Record底面和顶面.cs 实证：
+            //   边界平面=顶面 Z50、FloorPlane=底面 Z0、CommonDepth=1 → 50 层）。
+            //   不指定顶面时保持 Automatic（顶面由 NX 自动取，可能与底面重合 → 只有一层）。
+            bool hasTop = Convert.ToInt32(topTag) != 0;
+            if (hasTop)
+            {
+                if (TryCreatePlaneFromFace(work, topTag, log, out Plane? topPlane) && topPlane != null)
+                {
+                    // 顺序对齐用户录制件：先赋 Plane，再赋 PlaneType=UserDefined
+                    bs.Plane = topPlane;
+                    bs.PlaneType = BoundarySet.PlaneTypes.UserDefined;
+                    log("  [平面铣] 顶部平面已指定（边界集 Plane=UserDefined）→ 可与底面分层");
+                }
+                else
+                {
+                    log("  [警告] 顶面创建失败，顶部平面回退为自动");
+                    bs.PlaneType = BoundarySet.PlaneTypes.Automatic;
+                }
+            }
+            else
+            {
+                bs.PlaneType = BoundarySet.PlaneTypes.Automatic;
+            }
 
             // 第一条边的起点 + 当前视图矩阵（录制件 / NXOpen 文档：pickPoint + view matrix）
             var pick = new Point3d(0, 0, 0);
