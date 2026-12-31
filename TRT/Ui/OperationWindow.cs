@@ -290,6 +290,7 @@ public sealed class OperationWindow : Form
         // 平面铣用开放边界，默认必须「轮廓」；跟随部件/跟随周边会生成空刀轨。
         _cmbType.SelectedIndexChanged += (_, _) =>
         {
+            ResetTypeSpecificSelections(SelectedOperationType);
             UpdatePatternOptions();
             RebuildGeometryPage();
             UpdateCutLevelPage();
@@ -672,6 +673,32 @@ public sealed class OperationWindow : Form
 
     /// <summary>选项页的加工类型：铣削 / 增材 / 焊接</summary>
     private string SelectedProcessType => _cmbProcessType?.SelectedItem?.ToString() ?? "铣削";
+
+    /// <summary>
+    /// 切换工序类型时清掉上一类型专用、且当前类型不再显示的几何选择，
+    /// 避免隐藏的旧选择被 Apply/创建刀路继续传给 OpCreate（例：平面铣选过底面后切型腔铣，
+    /// 仍把 floorTag 传给型腔铣，报“平面铣底面未设置”）。
+    /// </summary>
+    private void ResetTypeSpecificSelections(string newType)
+    {
+        if (newType != "平面铣" && (_boundaryTags.Length > 0 || Convert.ToInt32(_floorTag) != 0))
+        {
+            _boundaryTags = Array.Empty<NXOpen.Tag>();
+            _boundaryText = "";
+            _floorTag = default;
+            _floorText = "";
+        }
+        if (newType != "全功能加工" && _trajectoryTags.Length > 0)
+        {
+            _trajectoryTags = Array.Empty<NXOpen.Tag>();
+            _trajectoryText = "";
+        }
+        if (newType == "平面铣" && _cutSets.Count > 0)
+        {
+            _cutSets.Clear();
+            RefreshSets();
+        }
+    }
 
     /// <summary>
     /// 按当前「工序类型」重建几何体页。

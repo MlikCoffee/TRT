@@ -179,9 +179,24 @@ internal static class OpCreate
         // 所以切削区域不是设在工序 builder 上，而是设在几何组上。
         // ---- 创建 ----
         string uniqueName = MakeUniqueName(setup, opName, log);
-        bool hasBoundary = boundaryTags != null && boundaryTags.Length > 0;
-        bool hasFloor = Convert.ToInt32(floorTag) != 0;
-        bool hasTrajectory = trajectoryTags != null && trajectoryTags.Length > 0;
+        // 平面铣专用几何（边界/底面）只允许用于 PLANAR_MILL；全功能加工轨迹边只允许用于全功能加工。
+        // 调用方（尤其 UI 切换类型后）可能残留上一类型的 Tag，这里按类型重新过滤，避免把
+        // 平面铣底面写到型腔铣/等高上（实测报错“平面铣底面未设置（FloorPlane 写入/读回失败）”）。
+        bool isPlanarMill = typeName == "mill_planar" && subtypeName == "PLANAR_MILL";
+        bool isFullFeatured = (typeName == "TRT" && subtypeName == "FULL-FEATURED_MACHINING")
+            || typeName == "generic_motion" || subtypeName == "MILL_USER";
+        bool hasStalePlanar = (boundaryTags != null && boundaryTags.Length > 0)
+            || Convert.ToInt32(floorTag) != 0;
+        bool hasBoundary = isPlanarMill && boundaryTags != null && boundaryTags.Length > 0;
+        bool hasFloor = isPlanarMill && Convert.ToInt32(floorTag) != 0;
+        bool hasTrajectory = isFullFeatured && trajectoryTags != null && trajectoryTags.Length > 0;
+        bool hasCutSets = faceSets != null && faceSets.Count > 0;
+        if (!isPlanarMill && hasStalePlanar)
+            log("[忽略] 当前工序不是平面铣，忽略遗留的边界/底面选择（切换类型残留）");
+        if (!isFullFeatured && trajectoryTags != null && trajectoryTags.Length > 0)
+            log("[忽略] 当前工序不是全功能加工，忽略遗留的轨迹边选择");
+        if (isPlanarMill && hasCutSets)
+            log("[忽略] 平面铣不使用切削区域，忽略遗留的切削区域选择");
 
         // ---- 全功能加工选边：离散成工序属性快照（不再建 MILL_BND / 几何组） ----
         // 工序直接挂 WORKPIECE；选中的边/曲线在创建前离散成 MCS XY 点列，工序创建后
@@ -262,8 +277,8 @@ internal static class OpCreate
         // ---- 切削区域（写在工序的 CutAreaGeometry 上）----
         // 注意：不要走 MILL_AREA 几何组那条路（CreateMillAreaGeomBuilder 会报
         //      「无法加载 DLL libuginit」，实测 2026-12-03）。
-        if (faceSets != null && faceSets.Count > 0)
-            AssignCutAreaOnOp(setup, part, ref newOp, faceSets, log);
+        if (hasCutSets && !isPlanarMill)
+            AssignCutAreaOnOp(setup, part, ref newOp, faceSets!, log);
 
         // ---- 平面铣：底面（面）→ Geometry.FloorPlane ----
         if (hasFloor)

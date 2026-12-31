@@ -122,6 +122,32 @@ internal static class NativeNcTest
                 }
             }
 
+            // 切类型残留回归：模拟 UI 在平面铣选过边界/底面/切削区域后切到型腔铣/平面铣，
+            // 把上一类型的 Tag 仍传给 OpCreate；OpCreate 必须按工序类型忽略不兼容的遗留几何。
+            if (createPass && TryFindEdgeFaceTags(w, out Tag edgeTag, out Tag faceTag))
+            {
+                var staleCavitySpec = Base("TRT_NC_STALE_CAVITY", "型腔铣");
+                bool staleCavityOk = OpCreate.OnPart(s, w, "mill_contour", "CAVITY_MILL",
+                    "TRT_NC_STALE_CAVITY", "D12", staleCavitySpec, default, log, skipGenerate: true,
+                    boundaryTags: new[] { edgeTag }, floorTag: faceTag, trajectoryTags: new[] { edgeTag });
+                log($"[切类型残留] 型腔铣携带平面铣边界/底面/轨迹边遗留参数: {Mark(staleCavityOk)}"
+                    + (staleCavityOk ? "" : " — " + OpCreate.LastFailure));
+                if (!staleCavityOk) createPass = false;
+
+                var stalePlanarSpec = Base("TRT_NC_STALE_PLANAR", "平面铣");
+                bool stalePlanarOk = OpCreate.OnPart(s, w, "mill_planar", "PLANAR_MILL",
+                    "TRT_NC_STALE_PLANAR", "D12", stalePlanarSpec, default, log, skipGenerate: true,
+                    faceSets: new List<Tag[]> { new[] { faceTag } });
+                log($"[切类型残留] 平面铣携带切削区域遗留参数: {Mark(stalePlanarOk)}"
+                    + (stalePlanarOk ? "" : " — " + OpCreate.LastFailure));
+                if (!stalePlanarOk) createPass = false;
+            }
+            else if (createPass)
+            {
+                log("[切类型残留] 未找到可用的边/面 Tag，跳过回归");
+                createPass = false;
+            }
+
             bool beforeSaveOk = createPass && VerifyAll(setup, expected, log, "创建后");
             log("=== 保存 / 关闭 / 重开 ===");
             s.Parts.SaveAll(out bool modified, out PartSaveStatus saveStatus);
@@ -455,6 +481,24 @@ internal static class NativeNcTest
         Part w = (Part)s.Parts.OpenBaseDisplay(path, out _);
         s.Parts.SetWork(w);
         return w;
+    }
+
+    private static bool TryFindEdgeFaceTags(Part w, out Tag edgeTag, out Tag faceTag)
+    {
+        edgeTag = default;
+        faceTag = default;
+        try
+        {
+            foreach (TaggedObject bo in w.Bodies.ToArray())
+            {
+                if (bo is not Body b) continue;
+                foreach (Edge e in b.GetEdges()) { edgeTag = e.Tag; break; }
+                foreach (Face f in b.GetFaces()) { faceTag = f.Tag; break; }
+                if (Convert.ToInt32(edgeTag) != 0 && Convert.ToInt32(faceTag) != 0) return true;
+            }
+        }
+        catch { }
+        return Convert.ToInt32(edgeTag) != 0 && Convert.ToInt32(faceTag) != 0;
     }
 
     private static string Mark(bool ok) => ok ? "OK" : "FAIL";
