@@ -510,14 +510,14 @@ internal static class NativeNcTest
             bool allOk = true;
 
             // ---- 1. 平面铣边界读回 ----
-            log("=== 平面铣刀具侧：边界读回 ===");
-            var planarCases = new (string side, BoundarySet.ToolSideTypes sideExp, BoundarySet.ToolPositionTypes posExp)[]
+            log("=== 平面铣刀具侧：边界成员 ToolPosition 读回（0=对中/1=左/2=右）===");
+            var planarCases = new (string side, int posExp)[]
             {
-                ("开", BoundarySet.ToolSideTypes.InsideOrLeft, BoundarySet.ToolPositionTypes.On),
-                ("左侧", BoundarySet.ToolSideTypes.InsideOrLeft, BoundarySet.ToolPositionTypes.Contact),
-                ("右侧", BoundarySet.ToolSideTypes.OutsideOrRight, BoundarySet.ToolPositionTypes.Contact)
+                ("开", 0),
+                ("左侧", 1),
+                ("右侧", 2)
             };
-            foreach (var (side, sideExp, posExp) in planarCases)
+            foreach (var (side, posExp) in planarCases)
             {
                 var st = Base("TRT_TS_PLANAR", "平面铣");
                 st.ToolSide = side;
@@ -532,8 +532,12 @@ internal static class NativeNcTest
                 {
                     var pb = (PlanarMillingBuilder)b;
                     BoundarySet bs = pb.PartBoundary.BoundaryList.FindItem(0);
-                    bool ok2 = bs.ToolSide == sideExp && bs.ToolPosition == posExp;
-                    log($"  [{side}] ToolSide={bs.ToolSide} ToolPosition={bs.ToolPosition}（预期 {sideExp}/{posExp}）{Mark(ok2)}");
+                    int actualPos = -1;
+                    if (bs.BoundaryMemberList.Length > 0 &&
+                        bs.BoundaryMemberList.FindItem(0) is BoundaryMemberSetPlanarMill bm)
+                        actualPos = bm.ToolPosition;
+                    bool ok2 = actualPos == posExp;
+                    log($"  [{side}] 成员 ToolPosition={actualPos}（预期 {posExp}）{Mark(ok2)}");
                     allOk &= ok2;
                 }
                 finally

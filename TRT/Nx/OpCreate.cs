@@ -1259,8 +1259,10 @@ internal static class OpCreate
     /// 对应 NXOpen：
     ///   PlanarMillingBuilder.PartBoundary → BoundaryPlanarMill
     ///   PartBoundary.BoundaryList.FindItem(0)（没有才建）
-    ///   BoundarySet：Open / 刀具侧（开=On、左=InsideOrLeft+Contact、右=OutsideOrRight+Contact）/ 平面=Automatic
+    ///   BoundarySet：Open / 平面=Automatic
     ///   AppendCurves(curves, 第一条边的起点, WorkView.Matrix)
+    ///   刀具侧（“刀具位置”）设在边界成员上：BoundaryMemberSetPlanarMill.ToolPosition
+    ///   （录制实证：ToolPosition=0 为“对中”；平面铣成员刀具位置 On=0 / Left=1 / Right=2）
     /// </summary>
     private static bool AssignPlanarBoundary(CAMSetup setup, ref NXOpen.CAM.Operation op,
         Tag[] boundaryTags, string toolSide, Action<string> log)
@@ -1298,24 +1300,7 @@ internal static class OpCreate
             }
 
             bs.BoundaryType = BoundarySet.BoundaryTypes.Open;
-            // 刀具侧：开=刀具中心压线（On）；左/右=相切偏置到线的一侧（NX 边界语义）。
-            // 默认（含未知值）保持原有行为：左/相切。
             string side = (toolSide ?? "").Trim();
-            if (side == "开")
-            {
-                bs.ToolSide = BoundarySet.ToolSideTypes.InsideOrLeft;
-                bs.ToolPosition = BoundarySet.ToolPositionTypes.On;
-            }
-            else if (side == "右侧")
-            {
-                bs.ToolSide = BoundarySet.ToolSideTypes.OutsideOrRight;
-                bs.ToolPosition = BoundarySet.ToolPositionTypes.Contact;
-            }
-            else
-            {
-                bs.ToolSide = BoundarySet.ToolSideTypes.InsideOrLeft;
-                bs.ToolPosition = BoundarySet.ToolPositionTypes.Contact;
-            }
             bs.PlaneType = BoundarySet.PlaneTypes.Automatic;
 
             // 第一条边的起点 + 当前视图矩阵（录制件 / NXOpen 文档：pickPoint + view matrix）
@@ -1333,6 +1318,20 @@ internal static class OpCreate
             {
                 log("  [警告] 部件边界 AppendCurves 后 BoundaryMemberList 仍为 0");
                 return false;
+            }
+
+            // 刀具侧（NX 平面铣的“刀具位置”在边界成员上，不在 BoundarySet 上）：
+            //   开（对中）=0；左侧=1；右侧=2；默认（含未知值）保持原有左/相切行为=1。
+            int toolPosition = side switch
+            {
+                "开" => 0,
+                "右侧" => 2,
+                _ => 1
+            };
+            for (int m = 0; m < members; m++)
+            {
+                if (bs.BoundaryMemberList.FindItem(m) is BoundaryMemberSetPlanarMill bm)
+                    bm.ToolPosition = toolPosition;
             }
 
             NXObject committed = builder.Commit();
@@ -1359,7 +1358,7 @@ internal static class OpCreate
             }
 
             log($"  [平面铣] 部件边界已写入工序: {curves.Count} 条曲线 / {members} 段"
-                + $"（开放 / 刀具侧={side} / 位置={(side == "开" ? "On" : "Contact")} / 自动平面），读回确认");
+                + $"（开放 / 刀具位置={side}({(toolPosition == 0 ? "On 对中" : toolPosition == 1 ? "Left" : "Right")}) / 自动平面），读回确认");
             return true;
         }
         catch (Exception ex)
