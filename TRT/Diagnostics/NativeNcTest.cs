@@ -1,0 +1,462 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text;
+using NXOpen;
+using NXOpen.CAM;
+using CamOperation = NXOpen.CAM.Operation;
+using IOPath = System.IO.Path;
+
+namespace TRT;
+
+/// <summary>
+/// 原生模板非切削接入验收（--test-native-nc &lt;副本.prt&gt;）：
+/// 在 NX 内新建平面铣/型腔铣/等高轮廓铣，父 builder Commit 前后读回 NonCuttingBuilder，
+/// 只校验当前进刀/退刀类型实际使用的字段（NX 2606 对不适用字段会重置为默认值），
+/// 并保存、关闭、重开再次读回。不生成刀路；生成与显示由用户 UI 实测覆盖。
+/// </summary>
+internal static class NativeNcTest
+{
+    private enum Kind { Planar, Cavity, ZLevel }
+
+    private sealed class Expected
+    {
+        public string Name = "";
+        public Kind Kind;
+        public ToolpathSettings Settings = new ToolpathSettings();
+        public NcmPlanarEngRetBuilder.EngRetTypes Closed;
+        public NcmPlanarEngRetBuilder.EngRetTypes Open;
+        public NcmPlanarEngRetBuilder.EngRetTypes Retract;
+        public NcmPlanarEngRetBuilder.EngRetTypes Final;
+        public NcmPlanarEngRetBuilder.MeasureHeightFrom HeightFrom;
+
+        public double EngageHeight;
+        public ParamValueIntent EngageHeightIntent;
+
+        public double? ClosedDiameter; public ParamValueIntent ClosedDiameterIntent;
+        public double? ClosedRampAngle;
+        public double? ClosedLength; public ParamValueIntent ClosedLengthIntent;
+        public double? ClosedRadius; public ParamValueIntent ClosedRadiusIntent; public double? ClosedArcAngle;
+
+        public double? OpenLength; public ParamValueIntent OpenLengthIntent;
+        public double? OpenRadius; public ParamValueIntent OpenRadiusIntent; public double? OpenArcAngle;
+
+        public double? RetractLength; public ParamValueIntent RetractLengthIntent;
+        public double? RetractRadius; public ParamValueIntent RetractRadiusIntent; public double? RetractArcAngle;
+        public double SafeDistance;
+    }
+
+    private sealed class Snapshot
+    {
+        public NcmPlanarEngRetBuilder.EngRetTypes Closed;
+        public NcmPlanarEngRetBuilder.EngRetTypes Open;
+        public NcmPlanarEngRetBuilder.EngRetTypes Retract;
+        public NcmPlanarEngRetBuilder.EngRetTypes Final;
+        public NcmPlanarEngRetBuilder.MeasureHeightFrom ClosedHeightFrom;
+        public NcmPlanarEngRetBuilder.MeasureHeightFrom OpenHeightFrom;
+        public double ClosedHeight;
+        public ParamValueIntent ClosedHeightIntent;
+        public double OpenHeight;
+        public ParamValueIntent OpenHeightIntent;
+
+        public double ClosedDiameter; public ParamValueIntent ClosedDiameterIntent;
+        public double ClosedRampAngle; public double ClosedRampAngleBuilder;
+        public double ClosedLength; public ParamValueIntent ClosedLengthIntent;
+        public double ClosedRadius; public ParamValueIntent ClosedRadiusIntent; public double ClosedArcAngle;
+
+        public double OpenLength; public ParamValueIntent OpenLengthIntent;
+        public double OpenRadius; public ParamValueIntent OpenRadiusIntent; public double OpenArcAngle;
+
+        public double RetractLength; public ParamValueIntent RetractLengthIntent;
+        public double RetractRadius; public ParamValueIntent RetractRadiusIntent; public double RetractArcAngle;
+        public double SafeDistance;
+        public NcmClearanceBuilder.ClearanceTypes ClearanceType;
+    }
+
+    public static void Run(string? partPath)
+    {
+        var report = new List<string>();
+        Action<string> log = s => { Console.WriteLine(s); report.Add(s); };
+        string? reportPath = null;
+        try
+        {
+            if (string.IsNullOrWhiteSpace(partPath))
+            {
+                log("用法: TRT.exe --test-native-nc <副本.prt>");
+                return;
+            }
+            partPath = partPath!.Trim('"');
+            if (string.Equals(IOPath.GetFileName(partPath), "Test1_ui.prt", StringComparison.OrdinalIgnoreCase))
+            {
+                log("[失败] 请使用测试副本（不要直接对 Test1_ui.prt 运行；本命令会保存/关闭部件）。");
+                return;
+            }
+            reportPath = IOPath.Combine(IOPath.GetDirectoryName(partPath) ?? ".", "native-nctest_result.txt");
+
+            NxRemoting.Connect(NxRemoting.DefaultPort, log);
+            Session s = NxRemoting.Session!;
+            Part w = OpenOrGet(s, partPath);
+            s.Parts.SetWork(w);
+            CAMSetup? setup = w.CAMSetup;
+            if (setup == null) { log("[失败] 不是加工部件"); return; }
+
+            log("=== 创建 5 个原生模板非切削测试工序 ===");
+            var expected = BuildCases();
+            bool createPass = true;
+            foreach (Expected e in expected)
+            {
+                (string type, string subtype) = e.Kind switch
+                {
+                    Kind.Planar => ("mill_planar", "PLANAR_MILL"),
+                    Kind.Cavity => ("mill_contour", "CAVITY_MILL"),
+                    _ => ("mill_contour", "ZLEVEL_PROFILE_STEEP")
+                };
+                bool ok = OpCreate.OnPart(s, w, type, subtype, e.Name, "D12", e.Settings,
+                    default, log, skipGenerate: true);
+                if (!ok)
+                {
+                    log($"  [失败] {e.Name}: {OpCreate.LastFailure}");
+                    createPass = false;
+                }
+            }
+
+            bool beforeSaveOk = createPass && VerifyAll(setup, expected, log, "创建后");
+            log("=== 保存 / 关闭 / 重开 ===");
+            s.Parts.SaveAll(out bool modified, out PartSaveStatus saveStatus);
+            log($"  SaveAll: modified={modified}, status={saveStatus}");
+            s.Parts.CloseAll(BasePart.CloseModified.CloseModified, null);
+            log("  部件已关闭");
+
+            w = (Part)s.Parts.OpenBaseDisplay(partPath, out _);
+            s.Parts.SetWork(w);
+            setup = w.CAMSetup;
+            bool reopenOk = setup != null && VerifyAll(setup!, expected, log, "重开读回");
+            bool allPass = beforeSaveOk && reopenOk;
+            log("RESULT: " + (allPass ? "PASS" : "FAIL"));
+        }
+        catch (Exception ex)
+        {
+            Exception actual = ex.InnerException ?? ex;
+            log("[异常] " + actual.GetType().Name + ": " + actual.Message);
+            log("RESULT: FAIL");
+        }
+        finally
+        {
+            if (!string.IsNullOrEmpty(reportPath))
+            {
+                try { File.WriteAllText(reportPath!, string.Join(Environment.NewLine, report), new UTF8Encoding(false)); } catch { }
+            }
+        }
+    }
+
+    private static List<Expected> BuildCases()
+    {
+        // 1. 平面铣：全默认（Helix/Arc、SameAsEngage/SameAsDefault），只改安全距离。
+        var planarSpec = Base("TRT_NC_PLANAR", "平面铣");
+        planarSpec.SafeClearance = 12.5m;
+        var e1 = ExpectedFrom("TRT_NC_PLANAR", Kind.Planar, planarSpec);
+        e1.Closed = NcmPlanarEngRetBuilder.EngRetTypes.Helical;
+        e1.Open = NcmPlanarEngRetBuilder.EngRetTypes.Arc;
+        e1.Retract = NcmPlanarEngRetBuilder.EngRetTypes.SameAsEngage;
+        e1.Final = NcmPlanarEngRetBuilder.EngRetTypes.SameAsDefault;
+        e1.EngageHeight = 3; e1.EngageHeightIntent = ParamValueIntent.PartUnits;
+        e1.HeightFrom = NcmPlanarEngRetBuilder.MeasureHeightFrom.PreviousLevel;
+        e1.ClosedDiameter = 90; e1.ClosedDiameterIntent = ParamValueIntent.ToolDep;
+        e1.ClosedRampAngle = 15;
+        e1.OpenRadius = 50; e1.OpenRadiusIntent = ParamValueIntent.ToolDep; e1.OpenArcAngle = 90;
+        e1.SafeDistance = 12.5;
+
+        // 2. 型腔铣：沿形状斜进刀 / 开放线性 / 圆弧退刀 / 与退刀相同，含 mm 与 % 混用。
+        var cavitySpec = Base("TRT_NC_CAVITY", "型腔铣");
+        cavitySpec.SafeClearance = 8.5m;
+        cavitySpec.EngageClosed = "沿形状斜进刀";
+        cavitySpec.EngageOpen = "线性";
+        cavitySpec.EngageRampAngle = 22m;
+        cavitySpec.EngageHeight = 4.5m;
+        cavitySpec.EngageHeightFrom = "当前层";
+        cavitySpec.EngageLeadLength = 7.5m;
+        cavitySpec.EngageLeadLengthUnit = "MM";
+        cavitySpec.RetractType = "圆弧";
+        cavitySpec.RetractFinalType = "与退刀相同";
+        cavitySpec.RetractArcRadius = 5.5m;
+        cavitySpec.RetractArcRadiusUnit = "MM";
+        cavitySpec.RetractArcAngle = 80m;
+        var e2 = ExpectedFrom("TRT_NC_CAVITY", Kind.Cavity, cavitySpec);
+        e2.Closed = NcmPlanarEngRetBuilder.EngRetTypes.RampOnShape;
+        e2.Open = NcmPlanarEngRetBuilder.EngRetTypes.Linear;
+        e2.Retract = NcmPlanarEngRetBuilder.EngRetTypes.Arc;
+        e2.Final = NcmPlanarEngRetBuilder.EngRetTypes.SameAsDefault;
+        e2.EngageHeight = 4.5; e2.EngageHeightIntent = ParamValueIntent.PartUnits;
+        e2.HeightFrom = NcmPlanarEngRetBuilder.MeasureHeightFrom.CurrentLevel;
+        e2.ClosedRampAngle = 22;
+        e2.OpenLength = 7.5; e2.OpenLengthIntent = ParamValueIntent.PartUnits;
+        e2.RetractRadius = 5.5; e2.RetractRadiusIntent = ParamValueIntent.PartUnits; e2.RetractArcAngle = 80;
+        e2.SafeDistance = 8.5;
+
+        // 3. 等高：插削 / 开放无 / 抬刀 / 最终抬刀。
+        var zlevelSpec = Base("TRT_NC_ZLEVEL", "等高轮廓铣");
+        zlevelSpec.SafeClearance = 6.5m;
+        zlevelSpec.EngageClosed = "插削";
+        zlevelSpec.EngageOpen = "无";
+        zlevelSpec.EngageHeight = 2.5m;
+        zlevelSpec.EngageHeightFrom = "当前层";
+        zlevelSpec.RetractType = "抬刀";
+        zlevelSpec.RetractFinalType = "抬刀";
+        var e3 = ExpectedFrom("TRT_NC_ZLEVEL", Kind.ZLevel, zlevelSpec);
+        e3.Closed = NcmPlanarEngRetBuilder.EngRetTypes.PlungeLift;
+        e3.Open = NcmPlanarEngRetBuilder.EngRetTypes.None;
+        e3.Retract = NcmPlanarEngRetBuilder.EngRetTypes.PlungeLift;
+        e3.Final = NcmPlanarEngRetBuilder.EngRetTypes.PlungeLift;
+        e3.EngageHeight = 2.5; e3.EngageHeightIntent = ParamValueIntent.PartUnits;
+        e3.HeightFrom = NcmPlanarEngRetBuilder.MeasureHeightFrom.CurrentLevel;
+        e3.SafeDistance = 6.5;
+
+        // 4. 平面铣：封闭“与开放区域相同”→ 解析成 Linear，封闭/开放两边长度都要写入。
+        var relativeSpec = Base("TRT_NC_RELATIVE", "平面铣");
+        relativeSpec.EngageClosed = "与开放区域相同";
+        relativeSpec.EngageOpen = "线性";
+        relativeSpec.EngageLeadLength = 6.5m;
+        relativeSpec.EngageLeadLengthUnit = "MM";
+        relativeSpec.EngageHeight = 3.5m;
+        var e4 = ExpectedFrom("TRT_NC_RELATIVE", Kind.Planar, relativeSpec);
+        e4.Closed = NcmPlanarEngRetBuilder.EngRetTypes.Linear;
+        e4.Open = NcmPlanarEngRetBuilder.EngRetTypes.Linear;
+        e4.Retract = NcmPlanarEngRetBuilder.EngRetTypes.SameAsEngage;
+        e4.Final = NcmPlanarEngRetBuilder.EngRetTypes.SameAsDefault;
+        e4.EngageHeight = 3.5; e4.EngageHeightIntent = ParamValueIntent.PartUnits;
+        e4.HeightFrom = NcmPlanarEngRetBuilder.MeasureHeightFrom.PreviousLevel;
+        e4.ClosedLength = 6.5; e4.ClosedLengthIntent = ParamValueIntent.PartUnits;
+        e4.OpenLength = 6.5; e4.OpenLengthIntent = ParamValueIntent.PartUnits;
+        e4.SafeDistance = 10;
+
+        // 5. 平面铣：开放“与封闭区域相同”保留原生 SameAsClosed；退刀线性 + 最终抬刀。
+        var openInheritSpec = Base("TRT_NC_OPENINH", "平面铣");
+        openInheritSpec.SafeClearance = 9m;
+        openInheritSpec.EngageClosed = "螺旋";
+        openInheritSpec.EngageOpen = "与封闭区域相同";
+        openInheritSpec.EngageHelixDiameter = 75m;
+        openInheritSpec.EngageHelixDiameterUnit = "TOOL_PERCENT";
+        openInheritSpec.EngageRampAngle = 18m;
+        openInheritSpec.EngageHeight = 2.2m;
+        openInheritSpec.EngageHeightFrom = "当前层";
+        openInheritSpec.RetractType = "线性";
+        openInheritSpec.RetractLength = 4.5m;
+        openInheritSpec.RetractLengthUnit = "MM";
+        openInheritSpec.RetractFinalType = "抬刀";
+        var e5 = ExpectedFrom("TRT_NC_OPENINH", Kind.Planar, openInheritSpec);
+        e5.Closed = NcmPlanarEngRetBuilder.EngRetTypes.Helical;
+        e5.Open = NcmPlanarEngRetBuilder.EngRetTypes.SameAsClosed;
+        e5.Retract = NcmPlanarEngRetBuilder.EngRetTypes.Linear;
+        e5.Final = NcmPlanarEngRetBuilder.EngRetTypes.PlungeLift;
+        e5.EngageHeight = 2.2; e5.EngageHeightIntent = ParamValueIntent.PartUnits;
+        e5.HeightFrom = NcmPlanarEngRetBuilder.MeasureHeightFrom.CurrentLevel;
+        e5.ClosedDiameter = 75; e5.ClosedDiameterIntent = ParamValueIntent.ToolDep;
+        e5.ClosedRampAngle = 18;
+        e5.RetractLength = 4.5; e5.RetractLengthIntent = ParamValueIntent.PartUnits;
+        e5.SafeDistance = 9;
+
+        return new List<Expected> { e1, e2, e3, e4, e5 };
+    }
+
+    private static ToolpathSettings Base(string name, string opType) => new ToolpathSettings
+    {
+        OperationName = name,
+        OperationType = opType,
+        ProcessType = "铣削",
+        ToolName = "D12",
+        CutPattern = "轮廓",
+        StepoverType = "恒定",
+        Stepover = 70m,
+        CutDepthType = "恒定",
+        DepthPerCut = 1m,
+        FeedRate = 1000m,
+        SpindleRpm = 3000m
+    };
+
+    private static Expected ExpectedFrom(string name, Kind kind, ToolpathSettings st) =>
+        new Expected { Name = name, Kind = kind, Settings = st };
+
+    private static bool VerifyAll(CAMSetup setup, List<Expected> expected, Action<string> log, string phase)
+    {
+        bool all = true;
+        foreach (Expected e in expected)
+        {
+            CamOperation? op = setup.CAMOperationCollection.ToArray()
+                .OfType<CamOperation>()
+                .FirstOrDefault(x => x.Name.StartsWith(e.Name, StringComparison.OrdinalIgnoreCase));
+            if (op == null) { log($"  [{phase}] {e.Name}: 找不到工序 FAIL"); all = false; continue; }
+            Snapshot? sn = Read(setup, op, e.Kind, log);
+            if (sn == null) { all = false; continue; }
+            bool ok = Check(e, sn, log, phase);
+            log($"  [{phase}] {op.Name}: {Mark(ok)}");
+            all &= ok;
+        }
+        return all;
+    }
+
+    private static bool Check(Expected e, Snapshot s, Action<string> log, string phase)
+    {
+        var bad = new List<string>();
+        void Eq<T>(string name, T actual, T expected) where T : notnull
+        {
+            if (!EqualityComparer<T>.Default.Equals(actual, expected))
+                bad.Add($"{name}={actual}（预期 {expected}）");
+        }
+        void Num(string name, double actual, double expected)
+        {
+            if (Math.Abs(actual - expected) > 1e-4) bad.Add($"{name}={F(actual)}（预期 {F(expected)}）");
+        }
+
+        Eq("封闭类型", s.Closed, e.Closed);
+        Eq("开放类型", s.Open, e.Open);
+        Eq("退刀类型", s.Retract, e.Retract);
+        Eq("最终退刀", s.Final, e.Final);
+
+        // 高度/高度起点：封闭、开放两边都写（开放为“与封闭区域相同”时 NX 可能不保留，跳过开放侧检查）。
+        Eq("封闭高度单位", s.ClosedHeightIntent, e.EngageHeightIntent); Num("封闭高度", s.ClosedHeight, e.EngageHeight);
+        Eq("封闭高度起点", s.ClosedHeightFrom, e.HeightFrom);
+        if (e.Open != NcmPlanarEngRetBuilder.EngRetTypes.SameAsClosed &&
+            e.Open != NcmPlanarEngRetBuilder.EngRetTypes.None)
+        {
+            Eq("开放高度单位", s.OpenHeightIntent, e.EngageHeightIntent); Num("开放高度", s.OpenHeight, e.EngageHeight);
+            Eq("开放高度起点", s.OpenHeightFrom, e.HeightFrom);
+        }
+
+        if (e.ClosedDiameter.HasValue)
+        {
+            Eq("封闭螺旋直径单位", s.ClosedDiameterIntent, e.ClosedDiameterIntent);
+            Num("封闭螺旋直径", s.ClosedDiameter, e.ClosedDiameter!.Value);
+        }
+        if (e.ClosedRampAngle.HasValue)
+        {
+            Num("封闭斜坡角builder", s.ClosedRampAngleBuilder, e.ClosedRampAngle!.Value);
+            Num("封闭斜坡角scalar", s.ClosedRampAngle, e.ClosedRampAngle!.Value);
+        }
+        if (e.ClosedLength.HasValue)
+        {
+            Eq("封闭线性单位", s.ClosedLengthIntent, e.ClosedLengthIntent);
+            Num("封闭线性长度", s.ClosedLength, e.ClosedLength!.Value);
+        }
+        if (e.ClosedRadius.HasValue)
+        {
+            Eq("封闭圆弧单位", s.ClosedRadiusIntent, e.ClosedRadiusIntent);
+            Num("封闭圆弧半径", s.ClosedRadius, e.ClosedRadius!.Value);
+            if (e.ClosedArcAngle.HasValue) Num("封闭弧角", s.ClosedArcAngle, e.ClosedArcAngle!.Value);
+        }
+
+        if (e.OpenLength.HasValue)
+        {
+            Eq("开放线性单位", s.OpenLengthIntent, e.OpenLengthIntent);
+            Num("开放线性长度", s.OpenLength, e.OpenLength!.Value);
+        }
+        if (e.OpenRadius.HasValue)
+        {
+            Eq("开放圆弧单位", s.OpenRadiusIntent, e.OpenRadiusIntent);
+            Num("开放圆弧半径", s.OpenRadius, e.OpenRadius!.Value);
+            if (e.OpenArcAngle.HasValue) Num("开放弧角", s.OpenArcAngle, e.OpenArcAngle!.Value);
+        }
+
+        if (e.RetractLength.HasValue)
+        {
+            Eq("退刀线性单位", s.RetractLengthIntent, e.RetractLengthIntent);
+            Num("退刀线性长度", s.RetractLength, e.RetractLength!.Value);
+        }
+        if (e.RetractRadius.HasValue)
+        {
+            Eq("退刀圆弧单位", s.RetractRadiusIntent, e.RetractRadiusIntent);
+            Num("退刀圆弧半径", s.RetractRadius, e.RetractRadius!.Value);
+            if (e.RetractArcAngle.HasValue) Num("退刀弧角", s.RetractArcAngle, e.RetractArcAngle!.Value);
+        }
+
+        Eq("安全距离类型", s.ClearanceType, NcmClearanceBuilder.ClearanceTypes.Automatic);
+        Num("安全距离", s.SafeDistance, e.SafeDistance);
+        if (bad.Count > 0)
+        {
+            log($"    [{phase}] {e.Name} 差异: " + string.Join("；", bad));
+            return false;
+        }
+        return true;
+    }
+
+    private static Snapshot? Read(CAMSetup setup, CamOperation op, Kind kind, Action<string> log)
+    {
+        object? b = kind switch
+        {
+            Kind.Planar => setup.CAMOperationCollection.CreatePlanarMillingBuilder(op),
+            Kind.Cavity => setup.CAMOperationCollection.CreateCavityMillingBuilder(op),
+            _ => setup.CAMOperationCollection.CreateZlevelMillingBuilder(op)
+        };
+        try
+        {
+            if (b is not PlanarOperationBuilder pb) { log("    读回失败：不是 PlanarOperationBuilder"); return null; }
+            NcmPlanarBuilder nc = pb.NonCuttingBuilder;
+            NcmPlanarEngRetBuilder c = nc.EngageClosedAreaBuilder;
+            NcmPlanarEngRetBuilder o = nc.EngageOpenAreaBuilder;
+            NcmPlanarEngRetBuilder r = nc.RetractAreaBuilder;
+            return new Snapshot
+            {
+                Closed = c.EngRetType,
+                Open = o.EngRetType,
+                Retract = r.EngRetType,
+                Final = nc.RetractFinalBuilder.EngRetType,
+                ClosedHeight = c.HeightBuilder.Value,
+                ClosedHeightIntent = c.HeightBuilder.Intent,
+                ClosedHeightFrom = c.HeightFrom,
+                OpenHeight = o.HeightBuilder.Value,
+                OpenHeightIntent = o.HeightBuilder.Intent,
+                OpenHeightFrom = o.HeightFrom,
+                ClosedDiameter = c.DiameterBuilder.Value,
+                ClosedDiameterIntent = c.DiameterBuilder.Intent,
+                ClosedRampAngle = c.RampAngle,
+                ClosedRampAngleBuilder = c.HelicalRampAngleBuilder.Value,
+                ClosedLength = c.LengthBuilder.Value,
+                ClosedLengthIntent = c.LengthBuilder.Intent,
+                ClosedRadius = c.RadiusBuilder.Value,
+                ClosedRadiusIntent = c.RadiusBuilder.Intent,
+                ClosedArcAngle = c.ArcAngle,
+                OpenLength = o.LengthBuilder.Value,
+                OpenLengthIntent = o.LengthBuilder.Intent,
+                OpenRadius = o.RadiusBuilder.Value,
+                OpenRadiusIntent = o.RadiusBuilder.Intent,
+                OpenArcAngle = o.ArcAngle,
+                RetractLength = r.LengthBuilder.Value,
+                RetractLengthIntent = r.LengthBuilder.Intent,
+                RetractRadius = r.RadiusBuilder.Value,
+                RetractRadiusIntent = r.RadiusBuilder.Intent,
+                RetractArcAngle = r.ArcAngle,
+                ClearanceType = nc.ClearanceBuilder.ClearanceType,
+                SafeDistance = nc.ClearanceBuilder.SafeDistance
+            };
+        }
+        catch (Exception ex)
+        {
+            Exception actual = ex.InnerException ?? ex;
+            log("    读回异常: " + actual.GetType().Name + ": " + actual.Message);
+            return null;
+        }
+        finally
+        {
+            try { b?.GetType().GetMethod("Destroy", Type.EmptyTypes)?.Invoke(b, null); } catch { }
+        }
+    }
+
+    private static Part OpenOrGet(Session s, string path)
+    {
+        string name = IOPath.GetFileNameWithoutExtension(path);
+        try
+        {
+            foreach (TaggedObject o in s.Parts.ToArray())
+                if (o is Part p && string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase))
+                    return p;
+        }
+        catch { }
+        Part w = (Part)s.Parts.OpenBaseDisplay(path, out _);
+        s.Parts.SetWork(w);
+        return w;
+    }
+
+    private static string Mark(bool ok) => ok ? "OK" : "FAIL";
+    private static string F(double v) => v.ToString("0.###", CultureInfo.InvariantCulture);
+}

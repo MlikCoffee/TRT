@@ -27,7 +27,7 @@ public sealed class OperationWindow : Form
     private TextBox _txtName = null!;
     private ComboBox _cmbType = null!, _cmbTool = null!, _cmbPattern = null!, _cmbStepType = null!;
     private Label _lblStep = null!;
-    // 全功能加工非切削移动（v3，NX 风格进退刀）
+        // 非切削移动（v3，NX 风格进退刀；全功能加工走 UDOP，原生模板写 NonCuttingBuilder）
     private ComboBox _cmbClosedEntry = null!, _cmbOpenEntry = null!;
     private TextBox _txtEngageHelixDiameter = null!, _txtEngageRampAngle = null!, _txtEngageHeight = null!;
     private ComboBox _cmbEngageHelixDiameterUnit = null!, _cmbEngageHeightFrom = null!;
@@ -1256,7 +1256,7 @@ public sealed class OperationWindow : Form
     }
 
     /// <summary>
-    /// 非切削移动（全功能加工）：NX 风格「进刀」「退刀」「安全/进给」三组。
+    /// 非切削移动（全功能加工 + 平面铣/型腔铣/等高轮廓铣）：NX 风格「进刀」「退刀」「安全/进给」三组。
     /// v3 契约为准：类型/参数随 OpCreate 写入 TRT_ENGAGE_* / TRT_RETRACT_* 属性（TRT_PLAN_VERSION=3）；
     /// 旧 v2 属性仍由 OpCreate 用旧字段默认值继续写，保持 v2 兼容。这里没有回填已有工序路径。
     /// </summary>
@@ -1387,12 +1387,12 @@ public sealed class OperationWindow : Form
 
         var tip = new Label
         {
-            Text = "非切削移动（全功能加工，v3 NX 风格进退刀）：\r\n" +
-                   "  · 进刀：封闭区域只允许 与开放区域相同/螺旋/沿形状斜进刀/插削/无；开放区域只允许 与封闭区域相同/线性/线性-相对于切削/圆弧/无；\r\n" +
+            Text = "非切削移动（全功能加工 + 平面铣/型腔铣/等高轮廓铣）：\r\n" +
+                   "  · 进刀：封闭 与开放区域相同/螺旋/沿形状斜进刀/插削/无；开放 与封闭区域相同/线性/线性-相对于切削/圆弧/无；\r\n" +
                    "  · 退刀：与进刀相同/线性/圆弧/抬刀；最终退刀：与退刀相同/抬刀；\r\n" +
-                   "  · 单位「刀具%」按刀具直径百分比换算（写入属性为 TOOL_PERCENT），「mm」写入 MM；\r\n" +
-                   "  · 安全高度 = 最高切削层 Z + 该值；进给 0 = 沿用 NX；新工序写 TRT_PLAN_VERSION=3，旧字段/旧属性继续写以兼容 v2；\r\n" +
-                   "  · 灰显字段表示当前进退刀类型下不生效。",
+                   "  · 单位「刀具%」= 刀具直径百分比（TOOL_PERCENT），「mm」= MM；\r\n" +
+                   "  · 全功能加工写属性（TRT_PLAN_VERSION=3，旧属性继续写）由 TRT_UDOP 生成；平面铣/型腔铣/等高轮廓铣创建时写 NX 原生 NonCuttingBuilder；\r\n" +
+                   "  · 安全：全功能加工 = 最高层 Z + 安全高度；原生模板 = 自动安全平面 + 安全距离；进给 0 = 沿用 NX；灰显 = 当前类型不生效。",
             AutoSize = true,
             MaximumSize = new Size(700, 0),
             Location = new Point(12, 860),

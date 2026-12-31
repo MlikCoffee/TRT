@@ -316,6 +316,14 @@ class Program
             return;
         }
 
+        // 原生模板非切削接入验收（平面铣/型腔铣/等高；设置读回 + 保存重开）
+        if (args.Length >= 2 && args[0].Equals("--test-native-nc", StringComparison.OrdinalIgnoreCase))
+        {
+            try { NativeNcTest.Run(args[1]); }
+            catch (Exception ex) { Console.WriteLine(">>> 异常: " + ex.GetType().Name + " " + ex.Message); }
+            return;
+        }
+
         // 测试：生成自定义刀轨 CLSF 并导入 NX
         if (args.Any(a => a.Equals("--test-clsf", StringComparison.OrdinalIgnoreCase)))
         {

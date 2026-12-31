@@ -1884,6 +1884,11 @@ internal static class OpCreate
             log($"  [警告] 步距设置未生效（{st.StepoverType}）");
         }
 
+        // 平面铣 / 型腔铣 / 等高轮廓铣：同一套 ToolpathSettings 非切削参数写入原生 builder。
+        // 必须在父 builder Commit() 之前；全功能加工走上面的早退分支，不受影响。
+        if (NativeNonCutting.AppliesTo(builder))
+            NativeNonCutting.Apply(builder, st, log);
+
         try
         {
             object? committed = builder.GetType().GetMethod("Commit", Type.EmptyTypes)?.Invoke(builder, null);
