@@ -19,6 +19,12 @@ public sealed class ToolpathSettings
     /// <summary>切削模式（跟随部件 / 跟随周边 / 轮廓 / 往复 / 单向 / 摆线 / 同心往复）</summary>
     public string CutPattern = "跟随部件";
 
+    /// <summary>
+    /// 选边/轨迹线的刀具侧（NX 平面铣语义）：开=刀具中心压线（无偏置）、左侧=刀具在线的左侧（相切）、右侧=刀具在线的右侧（相切）。
+    /// 仅「平面铣」（部件边界）与「全功能加工」（轨迹边）使用；型腔铣/等高不显示。
+    /// </summary>
+    public string ToolSide = "开";
+
     /// <summary>步距模式（恒定 / 刀具百分比 / 残余高度）</summary>
     public string StepoverType = "恒定";
 

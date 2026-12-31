@@ -78,6 +78,7 @@ public sealed class OperationWindow : Form
     private string _boundaryText = "", _floorText = "";
     private NXOpen.Tag[] _boundaryTags = Array.Empty<NXOpen.Tag>();
     private NXOpen.Tag _floorTag;
+    private ComboBox _cmbToolSide = null!;
     private string _trajectoryText = "";
     private NXOpen.Tag[] _trajectoryTags = Array.Empty<NXOpen.Tag>();
 
@@ -791,6 +792,13 @@ public sealed class OperationWindow : Form
                 _lblFloor.ForeColor = Theme.Text;
             }
             y += 46;
+
+            // 刀具侧（NX 平面铣边界语义：开=刀具中心压线；左侧/右侧=相切偏置到线的一侧）
+            // 默认「左侧」保持既有行为（边界左/相切），不改变现有平面铣生成结果
+            _cmbToolSide = MakeToolSideCombo(y, "左侧");
+            g.Controls.Add(RowLabel("刀具侧", 12, y));
+            g.Controls.Add(_cmbToolSide);
+            y += 46;
         }
 
         if (isUser)
@@ -825,6 +833,12 @@ public sealed class OperationWindow : Form
                 _lblTrajectory.Text = _trajectoryText;
                 _lblTrajectory.ForeColor = Theme.Text;
             }
+            y += 46;
+
+            // 刀具侧（同 NX 平面铣：全功能加工轨迹边按此偏置刀具中心；默认「开」保持现状=刀具中心压线）
+            _cmbToolSide = MakeToolSideCombo(y, "开");
+            g.Controls.Add(RowLabel("刀具侧", 12, y));
+            g.Controls.Add(_cmbToolSide);
             y += 46;
         }
 
@@ -967,6 +981,20 @@ public sealed class OperationWindow : Form
         TextAlign = ContentAlignment.MiddleLeft,
         Padding = new Padding(6, 0, 0, 0)
     };
+
+    /// <summary>刀具侧下拉：开（刀具中心）/ 左侧 / 右侧；仅平面铣与全功能加工使用</summary>
+    private ComboBox MakeToolSideCombo(int y, string defaultSide)
+    {
+        var cb = new ComboBox
+        {
+            Location = new Point(430, y + 2),
+            Size = new Size(300, 28),
+            DropDownStyle = ComboBoxStyle.DropDownList
+        };
+        cb.Items.AddRange(new object[] { "开", "左侧", "右侧" });
+        cb.SelectedItem = defaultSide;
+        return cb;
+    }
 
     private Button MakePickButton(int y, string text) => new()
     {
@@ -1654,6 +1682,7 @@ public sealed class OperationWindow : Form
             // v3 NX 风格进退刀（旧 ClosedEntry/OpenEntry/旧参数不再由界面赋值，保留 ToolpathSettings 默认值供旧属性 v2 兼容）
             EngageClosed = _cmbClosedEntry?.SelectedItem?.ToString() ?? "螺旋",
             EngageOpen = _cmbOpenEntry?.SelectedItem?.ToString() ?? "圆弧",
+            ToolSide = _cmbToolSide?.SelectedItem?.ToString() ?? "开",
             EngageHelixDiameter = ParseDecInRange(_txtEngageHelixDiameter?.Text, 90m, 0.01m, 10000m),
             EngageHelixDiameterUnit = UnitToAttr(_cmbEngageHelixDiameterUnit),
             EngageRampAngle = ParseDecInRange(_txtEngageRampAngle?.Text, 15m, 0.01m, 89.99m),

@@ -483,6 +483,134 @@ internal static class NativeNcTest
         return w;
     }
 
+    /// <summary>
+    /// 刀具侧探针（--probe-toolside &lt;副本.prt&gt;）：
+    /// 1) 平面铣按 开/左侧/右侧 建工序，读回 NX BoundarySet.ToolSide/ToolPosition；
+    /// 2) 全功能加工按 开/左侧/右侧 生成，校验 UDOP 日志偏移半径 + 刀轨长度一致性（直线平移长度不变）。
+    /// </summary>
+    public static void ProbeToolSide(string? partPath)
+    {
+        Action<string> log = Console.WriteLine;
+        try
+        {
+            if (string.IsNullOrWhiteSpace(partPath)) { log("用法: TRT.exe --probe-toolside <副本.prt>"); return; }
+            partPath = partPath!.Trim('"');
+            NxRemoting.Connect(NxRemoting.DefaultPort, log);
+            Session s = NxRemoting.Session!;
+            Part w = OpenOrGet(s, partPath);
+            s.Parts.SetWork(w);
+            CAMSetup? setup = w.CAMSetup;
+            if (setup == null) { log("[失败] 不是加工部件"); return; }
+
+            if (!TryFindEdgeFaceTags(w, out Tag edgeTag, out Tag faceTag))
+            {
+                log("[失败] 未找到可用的边/面 Tag，无法探针");
+                return;
+            }
+            bool allOk = true;
+
+            // ---- 1. 平面铣边界读回 ----
+            log("=== 平面铣刀具侧：边界读回 ===");
+            var planarCases = new (string side, BoundarySet.ToolSideTypes sideExp, BoundarySet.ToolPositionTypes posExp)[]
+            {
+                ("开", BoundarySet.ToolSideTypes.InsideOrLeft, BoundarySet.ToolPositionTypes.On),
+                ("左侧", BoundarySet.ToolSideTypes.InsideOrLeft, BoundarySet.ToolPositionTypes.Contact),
+                ("右侧", BoundarySet.ToolSideTypes.OutsideOrRight, BoundarySet.ToolPositionTypes.Contact)
+            };
+            foreach (var (side, sideExp, posExp) in planarCases)
+            {
+                var st = Base("TRT_TS_PLANAR", "平面铣");
+                st.ToolSide = side;
+                st.OperationName = "TRT_TS_PLANAR_" + side;
+                bool ok = OpCreate.OnPart(s, w, "mill_planar", "PLANAR_MILL", st.OperationName, "D12",
+                    st, default, log, skipGenerate: true, boundaryTags: new[] { edgeTag });
+                if (!ok) { log($"  [失败] {side}: {OpCreate.LastFailure}"); allOk = false; continue; }
+                object? b = setup.CAMOperationCollection.CreatePlanarMillingBuilder(
+                    setup.CAMOperationCollection.ToArray().OfType<CamOperation>()
+                        .First(x => x.Name.StartsWith(st.OperationName, StringComparison.OrdinalIgnoreCase)));
+                try
+                {
+                    var pb = (PlanarMillingBuilder)b;
+                    BoundarySet bs = pb.PartBoundary.BoundaryList.FindItem(0);
+                    bool ok2 = bs.ToolSide == sideExp && bs.ToolPosition == posExp;
+                    log($"  [{side}] ToolSide={bs.ToolSide} ToolPosition={bs.ToolPosition}（预期 {sideExp}/{posExp}）{Mark(ok2)}");
+                    allOk &= ok2;
+                }
+                finally
+                {
+                    try { b?.GetType().GetMethod("Destroy", Type.EmptyTypes)?.Invoke(b, null); } catch { }
+                }
+            }
+
+            // ---- 2. 全功能加工偏移 ----
+            log("=== 全功能加工刀具侧：UDOP 偏移 + 刀轨长度 ===");
+            string udopDir = IOPath.GetDirectoryName(Environment.GetEnvironmentVariable("TRT_UDOP") ?? "");
+            string logFile = IOPath.Combine(string.IsNullOrEmpty(udopDir) ? "." : udopDir, "TRT_UdopTest.log");
+            long beforeLen = File.Exists(logFile) ? new FileInfo(logFile).Length : 0;
+            double lenOn = double.NaN, lenLeft = double.NaN, lenRight = double.NaN;
+            var userCases = new (string side, bool expectOffset)[]
+            {
+                ("开", false), ("左侧", true), ("右侧", true)
+            };
+            foreach (var (side, expectOffset) in userCases)
+            {
+                var st = Base("TRT_TS_USER", "全功能加工");
+                st.ToolSide = side;
+                st.OperationName = "TRT_TS_USER_" + side;
+                st.CutPattern = "轮廓";
+                bool ok = OpCreate.OnPart(s, w, "TRT", "FULL-FEATURED_MACHINING", st.OperationName, "D12",
+                    st, default, log, skipGenerate: false, trajectoryTags: new[] { edgeTag, edgeTag });
+                if (!ok) { log($"  [失败] 全功能加工 {side}: {OpCreate.LastFailure}"); allOk = false; continue; }
+                double len = double.NaN;
+                try
+                {
+                    len = setup.CAMOperationCollection.ToArray().OfType<CamOperation>()
+                        .First(x => x.Name.StartsWith(st.OperationName, StringComparison.OrdinalIgnoreCase))
+                        .GetToolpathLength();
+                }
+                catch { }
+                log($"  [全功能加工 {side}] 刀轨长度={F(len)}");
+                if (side == "开") lenOn = len; else if (side == "左侧") lenLeft = len; else lenRight = len;
+            }
+            if (double.IsNaN(lenOn) || double.IsNaN(lenLeft) || double.IsNaN(lenRight))
+            {
+                allOk = false;
+            }
+            else
+            {
+                bool same = Math.Abs(lenOn - lenLeft) <= 1e-3 && Math.Abs(lenOn - lenRight) <= 1e-3;
+                log($"  长度一致性（直线平移长度不变）: 开={F(lenOn)} 左={F(lenLeft)} 右={F(lenRight)} {Mark(same)}");
+                allOk &= same;
+            }
+            string logTail = "";
+            try
+            {
+                var fi = new FileInfo(logFile);
+                using var fs = fi.OpenRead();
+                // 只读本次探针生成期间新增的日志（beforeLen 之后），避免漏掉较早写入的行
+                fs.Seek(Math.Min(beforeLen, fi.Length), SeekOrigin.Begin);
+                using var sr = new StreamReader(fs, Encoding.UTF8, true);
+                logTail = sr.ReadToEnd();
+            }
+            catch (Exception ex) { log("[警告] 读 UDOP 日志失败: " + ex.Message); }
+            bool hasLeft = logTail.Contains("刀具侧=左侧，轨迹整体偏移 R=6 mm");
+            bool hasRight = logTail.Contains("刀具侧=右侧，轨迹整体偏移 R=6 mm");
+            bool hasOn = logTail.Contains("刀具侧=开（刀具中心压线，无偏置）");
+            log($"  UDOP 日志: 左侧偏移={hasLeft} 右侧偏移={hasRight} 开无偏置={hasOn} {Mark(hasLeft && hasRight && hasOn)}");
+            allOk &= hasLeft && hasRight && hasOn;
+
+            log("RESULT: " + (allOk ? "PASS" : "FAIL"));
+            s.Parts.SaveAll(out _, out _);
+            s.Parts.CloseAll(BasePart.CloseModified.CloseModified, null);
+        }
+        catch (Exception ex)
+        {
+            Exception actual = ex.InnerException ?? ex;
+            log("[异常] " + actual.GetType().Name + ": " + actual.Message);
+            log("RESULT: FAIL");
+        }
+    }
+
     private static bool TryFindEdgeFaceTags(Part w, out Tag edgeTag, out Tag faceTag)
     {
         edgeTag = default;

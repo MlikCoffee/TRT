@@ -265,7 +265,8 @@ internal static class OpCreate
 
             if (hasTrajectory && trajPaths != null)
             {
-                if (!WriteTrajectoryAttributes(newOp, trajPaths, trajPoints, trajMcsName, log))
+                string toolSide = settings?.ToolSide ?? "开";
+                if (!WriteTrajectoryAttributes(newOp, trajPaths, trajPoints, trajMcsName, toolSide, log))
                 {
                     LastFailure = "轨迹属性快照写入工序属性失败（详见日志）";
                     log("[失败] " + LastFailure + "——已停止，不生成刀路");
@@ -295,7 +296,8 @@ internal static class OpCreate
         // ---- 平面铣：边界（曲线/边）→ 工序自己的 PartBoundary ----
         // 实际用法：工序直接挂 WORKPIECE，在「指定部件边界」里选边；
         // 不需要在导航器里另建 MILL_BND 几何组（那是录制时的另一条流程）。
-        if (hasBoundary && !AssignPlanarBoundary(setup, ref newOp, boundaryTags!, log))
+        if (hasBoundary && !AssignPlanarBoundary(setup, ref newOp, boundaryTags!,
+                settings?.ToolSide ?? "开", log))
         {
             LastFailure = "平面铣部件边界未设置（PartBoundary 写入/读回失败）";
             log("[失败] " + LastFailure + "——已停止，不生成空刀路");
@@ -490,13 +492,14 @@ internal static class OpCreate
     /// 写后回读确认；失败返回 false，不生成刀路。
     /// </summary>
     private static bool WriteTrajectoryAttributes(NXOpen.CAM.Operation op, List<string> paths,
-        int totalPoints, string mcsName, Action<string> log)
+        int totalPoints, string mcsName, string toolSide, Action<string> log)
     {
         try
         {
             string info = "TRT OpCreate v1; paths=" + paths.Count.ToString(CultureInfo.InvariantCulture)
                 + "; points=" + totalPoints.ToString(CultureInfo.InvariantCulture)
                 + "; coords=MCS"
+                + "; toolSide=" + toolSide
                 + (string.IsNullOrWhiteSpace(mcsName) ? "" : "; mcs=" + mcsName);
             int oldCount = 0;
             try { oldCount = op.GetIntegerAttribute("TRT_TRAJ_COUNT"); } catch { }
@@ -515,6 +518,7 @@ internal static class OpCreate
             for (int i = 0; i < paths.Count; i++)
                 op.SetAttribute("TRT_TRAJ_" + i.ToString(CultureInfo.InvariantCulture), paths[i]);
             op.SetAttribute("TRT_TRAJ_INFO", info);
+            op.SetAttribute("TRT_TOOL_SIDE", toolSide);
 #pragma warning restore CS0618
 
             int readCount = -1;
@@ -527,7 +531,7 @@ internal static class OpCreate
             string first = "";
             try { first = op.GetStringAttribute("TRT_TRAJ_0") ?? ""; } catch { }
             log($"  [轨迹] 工序属性快照已写入: TRT_TRAJ_COUNT={readCount} 段 / {totalPoints} 点"
-                + $"；TRT_TRAJ_0 长度={first.Length} 字符；INFO={info}");
+                + $"；刀具侧={toolSide}；TRT_TRAJ_0 长度={first.Length} 字符；INFO={info}");
             return true;
         }
         catch (Exception ex)
@@ -1255,11 +1259,11 @@ internal static class OpCreate
     /// 对应 NXOpen：
     ///   PlanarMillingBuilder.PartBoundary → BoundaryPlanarMill
     ///   PartBoundary.BoundaryList.FindItem(0)（没有才建）
-    ///   BoundarySet：Open / 左 / 相切 / 平面=Automatic
+    ///   BoundarySet：Open / 刀具侧（开=On、左=InsideOrLeft+Contact、右=OutsideOrRight+Contact）/ 平面=Automatic
     ///   AppendCurves(curves, 第一条边的起点, WorkView.Matrix)
     /// </summary>
     private static bool AssignPlanarBoundary(CAMSetup setup, ref NXOpen.CAM.Operation op,
-        Tag[] boundaryTags, Action<string> log)
+        Tag[] boundaryTags, string toolSide, Action<string> log)
     {
         PlanarMillingBuilder? builder = null;
         try
@@ -1294,8 +1298,24 @@ internal static class OpCreate
             }
 
             bs.BoundaryType = BoundarySet.BoundaryTypes.Open;
-            bs.ToolSide = BoundarySet.ToolSideTypes.InsideOrLeft;
-            bs.ToolPosition = BoundarySet.ToolPositionTypes.Contact;
+            // 刀具侧：开=刀具中心压线（On）；左/右=相切偏置到线的一侧（NX 边界语义）。
+            // 默认（含未知值）保持原有行为：左/相切。
+            string side = (toolSide ?? "").Trim();
+            if (side == "开")
+            {
+                bs.ToolSide = BoundarySet.ToolSideTypes.InsideOrLeft;
+                bs.ToolPosition = BoundarySet.ToolPositionTypes.On;
+            }
+            else if (side == "右侧")
+            {
+                bs.ToolSide = BoundarySet.ToolSideTypes.OutsideOrRight;
+                bs.ToolPosition = BoundarySet.ToolPositionTypes.Contact;
+            }
+            else
+            {
+                bs.ToolSide = BoundarySet.ToolSideTypes.InsideOrLeft;
+                bs.ToolPosition = BoundarySet.ToolPositionTypes.Contact;
+            }
             bs.PlaneType = BoundarySet.PlaneTypes.Automatic;
 
             // 第一条边的起点 + 当前视图矩阵（录制件 / NXOpen 文档：pickPoint + view matrix）
@@ -1338,7 +1358,8 @@ internal static class OpCreate
                 return false;
             }
 
-            log($"  [平面铣] 部件边界已写入工序: {curves.Count} 条曲线 / {members} 段（开放 / 内侧 / 接触 / 自动平面），读回确认");
+            log($"  [平面铣] 部件边界已写入工序: {curves.Count} 条曲线 / {members} 段"
+                + $"（开放 / 刀具侧={side} / 位置={(side == "开" ? "On" : "Contact")} / 自动平面），读回确认");
             return true;
         }
         catch (Exception ex)

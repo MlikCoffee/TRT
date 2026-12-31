@@ -417,6 +417,20 @@ namespace TrtUdopTest
 
             string adapterError = "";
             List<TrajectoryCurve> curves = new List<TrajectoryCurve>();
+            // 刀具侧（TRT_TOOL_SIDE：开=刀具中心压线；左侧/右侧=按刀具半径整体偏移）
+            string toolSideRaw = GetString(op, "TRT_TOOL_SIDE", "开");
+            string toolSide = toolSideRaw switch
+            {
+                "左侧" or "Left" => "左侧",
+                "右侧" or "Right" => "右侧",
+                _ => "开"
+            };
+            double sideOffset = toolSide == "开" ? 0.0 : tool.Diameter / 2.0;
+            if (sideOffset > 0)
+                LogBoth(logPath, tag + " 刀具侧=" + toolSide + "，轨迹整体偏移 R=" + F(sideOffset) + " mm（沿线的法向，按刀具半径）");
+            else if (!string.IsNullOrWhiteSpace(toolSideRaw))
+                LogBoth(logPath, tag + " 刀具侧=开（刀具中心压线，无偏置）");
+
             int count = GetInt(op, "TRT_TRAJ_COUNT", 0);
             if (count <= 0)
             {
@@ -434,6 +448,8 @@ namespace TrtUdopTest
                     string raw = GetString(op, attr, "");
                     int dropped = 0;
                     List<Point2> pts = ParsePoints(raw, out dropped);
+                    if (sideOffset > 0 && pts.Count >= 2)
+                        pts = OffsetTrajectoryPoints(pts, sideOffset, toolSide == "左侧");
                     if (raw.Length == 0)
                         LogBoth(logPath, tag + "[警告] " + attr + " 缺失/为空，按空曲线交给引擎判断。");
                     else if (dropped > 0)
@@ -696,6 +712,29 @@ namespace TrtUdopTest
                 }
             }
             return pts;
+        }
+
+        /// <summary>
+        /// 把轨迹点列整体向线的左侧/右侧平移 radius（每点沿局部切向的法向）。
+        /// 左=前进方向左侧（法向 (-dy,dx)）；右=反向。开=0 时不调用。
+        /// 直线平移长度不变；尖角处相邻段法向可能轻微自交，属预期近似。
+        /// </summary>
+        private static List<Point2> OffsetTrajectoryPoints(List<Point2> pts, double radius, bool toLeft)
+        {
+            var result = new List<Point2>(pts.Count);
+            for (int i = 0; i < pts.Count; i++)
+            {
+                double dx, dy;
+                if (i == 0) { dx = pts[1].X - pts[0].X; dy = pts[1].Y - pts[0].Y; }
+                else if (i == pts.Count - 1) { dx = pts[i].X - pts[i - 1].X; dy = pts[i].Y - pts[i - 1].Y; }
+                else { dx = pts[i + 1].X - pts[i - 1].X; dy = pts[i + 1].Y - pts[i - 1].Y; }
+                double len = Math.Sqrt(dx * dx + dy * dy);
+                if (len < 1e-12) { result.Add(pts[i]); continue; }
+                double nx = -dy / len, ny = dx / len;
+                if (!toLeft) { nx = -nx; ny = -ny; }
+                result.Add(new Point2(pts[i].X + nx * radius, pts[i].Y + ny * radius));
+            }
+            return result;
         }
 
         private static IReadOnlyList<double> ParseZValues(string raw)

@@ -324,6 +324,14 @@ class Program
             return;
         }
 
+        // 刀具侧探针：平面铣边界读回 + 全功能加工轨迹偏移（--probe-toolside <副本.prt>）
+        if (args.Length >= 2 && args[0].Equals("--probe-toolside", StringComparison.OrdinalIgnoreCase))
+        {
+            try { NativeNcTest.ProbeToolSide(args[1]); }
+            catch (Exception ex) { Console.WriteLine(">>> 异常: " + ex.GetType().Name + " " + ex.Message); }
+            return;
+        }
+
         // 测试：生成自定义刀轨 CLSF 并导入 NX
         if (args.Any(a => a.Equals("--test-clsf", StringComparison.OrdinalIgnoreCase)))
         {
