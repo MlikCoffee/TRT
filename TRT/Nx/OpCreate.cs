@@ -649,6 +649,7 @@ internal static class OpCreate
         {
             string zMode = st.ZMode == "增量" ? "INC" : "ABS";
             string zValues = string.IsNullOrWhiteSpace(st.ZValues) ? "0" : st.ZValues.Trim();
+            string zTerm = (st.ZTerm ?? "").Trim();   // 全功能加工增量：Z 终止（留空=沿用 起始+每层深度+层数）
             string process = st.ProcessType == "增材" ? "ADDITIVE"
                 : (st.ProcessType == "焊接" ? "WELDING" : "MILL");
             string pattern = string.IsNullOrWhiteSpace(st.CutPattern) ? "轮廓" : st.CutPattern.Trim();
@@ -680,6 +681,7 @@ internal static class OpCreate
             op.SetAttribute("TRT_Z0", (double)st.Z0);
             op.SetAttribute("TRT_ZSTEP", (double)st.ZStep);
             op.SetAttribute("TRT_ZCOUNT", st.ZCount);
+            op.SetAttribute("TRT_Z_TERM", zTerm);
             op.SetAttribute("TRT_PATTERN", pattern);
             op.SetAttribute("TRT_STEPOVER_TYPE", stepType);
             op.SetAttribute("TRT_CLOSED_ENTRY", closedEntry);

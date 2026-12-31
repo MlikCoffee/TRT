@@ -169,6 +169,7 @@ namespace TrtUdopTest
             double z0 = GetReal(op, "TRT_Z0", double.NaN);
             double zStep = GetReal(op, "TRT_ZSTEP", double.NaN);
             int zCount = GetInt(op, "TRT_ZCOUNT", 0);
+            string zTermRaw = GetString(op, "TRT_Z_TERM", "");
             string closedEntry = GetString(op, "TRT_CLOSED_ENTRY", "");
             string openEntry = GetString(op, "TRT_OPEN_ENTRY", "");
 
@@ -468,10 +469,48 @@ namespace TrtUdopTest
             LayerSpec layers = new LayerSpec();
             if (zMode == "INC")
             {
-                layers.Mode = LayerMode.Incremental;
-                layers.Z0 = z0;
-                layers.ZStep = zStep;
-                layers.ZCount = zCount;
+                // 增量 + Z 终止（新）：起始 Z→终止 Z 自动分层（起始>终止向下，反之向上），
+                // 余量压到终止 Z，Z 保留 3 位小数；TRT_Z_TERM 为空时沿用旧的 起始+每层深度+层数。
+                double zTerm = double.NaN;
+                if (!string.IsNullOrWhiteSpace(zTermRaw))
+                {
+                    if (!double.TryParse(zTermRaw.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out zTerm)
+                        || !IsFinite(zTerm))
+                    {
+                        adapterError = "TRT_Z_TERM='" + zTermRaw + "' 不是有效数字";
+                    }
+                    else
+                    {
+                        string zErr = "";
+                        List<double> termLayers = BuildTermZList(z0, zTerm, zStep, out zErr);
+                        if (termLayers == null) adapterError = zErr;
+                        else
+                        {
+                            layers.Mode = LayerMode.Absolute;
+                            layers.ZValues = termLayers;
+                            bool down = Math.Round(z0, 3, MidpointRounding.AwayFromZero)
+                                > Math.Round(zTerm, 3, MidpointRounding.AwayFromZero);
+                            string zListText = "";
+                            for (int zi = 0; zi < termLayers.Count; zi++)
+                            {
+                                if (zi > 0) zListText += ",";
+                                zListText += termLayers[zi].ToString("0.###", CultureInfo.InvariantCulture);
+                            }
+                            LogBoth(logPath, tag + " 增量分层(起始→终止)：" + (down ? "向下" : "向上")
+                                + " 起始Z=" + F(Math.Round(z0, 3, MidpointRounding.AwayFromZero))
+                                + " 终止Z=" + F(Math.Round(zTerm, 3, MidpointRounding.AwayFromZero))
+                                + " 每层深度=" + F(Math.Round(Math.Abs(zStep), 3, MidpointRounding.AwayFromZero))
+                                + " → " + termLayers.Count + " 层（余量压到终止，Z 保留3位小数）：" + zListText);
+                        }
+                    }
+                }
+                else
+                {
+                    layers.Mode = LayerMode.Incremental;
+                    layers.Z0 = z0;
+                    layers.ZStep = zStep;
+                    layers.ZCount = zCount;
+                }
             }
             else if (zMode == "ABS")
             {
@@ -687,6 +726,46 @@ namespace TrtUdopTest
         private static double Clean(double v)
         {
             return IsFiniteNonNeg(v) ? v : 0.0;
+        }
+
+        /// <summary>
+        /// 全功能加工增量 + Z 终止：从 start 到 end 自动分层。
+        /// 方向：start &gt; end 向下，反之向上；层间距 = |start-end| / round(|start-end|/step)（保留 3 位小数），
+        /// 最后一层压到终止 Z（精确 = end）；Z 全部保留 3 位小数。返回的列表按 start → end 顺序。
+        /// </summary>
+        private static List<double> BuildTermZList(double start, double end, double step, out string error)
+        {
+            error = "";
+            var list = new List<double>();
+            if (!IsFinite(start) || !IsFinite(end) || !IsFinite(step))
+            {
+                error = "Z 起始/终止/每层深度必须为有效数字";
+                return null;
+            }
+            double s = Math.Round(start, 3, MidpointRounding.AwayFromZero);
+            double e = Math.Round(end, 3, MidpointRounding.AwayFromZero);
+            double st = Math.Round(Math.Abs(step), 3, MidpointRounding.AwayFromZero);
+            if (st <= 0.0005)
+            {
+                error = "每层深度必须大于 0（保留3位小数后不能为0）";
+                return null;
+            }
+            double dist = Math.Abs(s - e);
+            if (dist < 0.0005) { list.Add(s); return list; }   // 起止相同 → 单层
+            int n = (int)Math.Round(dist / st, MidpointRounding.AwayFromZero);
+            if (n < 1) n = 1;
+            double per = Math.Round(dist / n, 3, MidpointRounding.AwayFromZero);
+            if (per <= 0.0005) per = st;
+            bool down = s > e;
+            list.Add(s);
+            for (int k = 1; k < n; k++)
+            {
+                double z = Math.Round(s + (down ? -1 : 1) * k * per, 3, MidpointRounding.AwayFromZero);
+                if ((down && z <= e) || (!down && z >= e)) break;   // 防止四舍五入后越过终止
+                list.Add(z);
+            }
+            if (Math.Abs(list[list.Count - 1] - e) > 0.0005) list.Add(e);   // 最后层压到终止 Z
+            return list;
         }
 
         private static List<Point2> ParsePoints(string raw, out int dropped)

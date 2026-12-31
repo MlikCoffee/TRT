@@ -51,8 +51,8 @@ public sealed class OperationWindow : Form
     private ComboBox _cmbZMode = null!;
     private TextBox _txtZValues = null!;
     private Button _btnPickZ = null!;
-    private TextBox _txtZ0 = null!, _txtZStep = null!, _txtZCount = null!;
-    private Label _lblZMode = null!, _lblZValues = null!, _lblZ0 = null!, _lblZStep = null!, _lblZCount = null!, _lblZTip = null!, _lblZPick = null!;
+    private TextBox _txtZ0 = null!, _txtZTerm = null!, _txtZStep = null!, _txtZCount = null!;
+    private Label _lblZMode = null!, _lblZValues = null!, _lblZ0 = null!, _lblZTerm = null!, _lblZStep = null!, _lblZCount = null!, _lblZTip = null!, _lblZPick = null!;
 
     // 数值输入统一用纯 TextBox（不用 NumericUpDown 的上下箭头/滚动微调；用户 2026-12-27 要求，默认 TextBox）
     private TextBox _txtVc = null!, _txtFz = null!, _txtZ = null!;
@@ -191,6 +191,7 @@ public sealed class OperationWindow : Form
         Controls.Add(bottom);
 
         BuildPages();
+        CalcInput.Hook(this);   // 所有数值文本框：回车计算简单表达式（保留 3 位小数）
 
         btnOk.Click += (_, _) =>
         {
@@ -488,6 +489,12 @@ public sealed class OperationWindow : Form
         gu.Controls.Add(_txtZ0);
         yu += 46;
 
+        _txtZTerm = MakeText(430, yu, 190, "");
+        _lblZTerm = RowLabel("终止 Z mm", 12, yu);
+        gu.Controls.Add(_lblZTerm);
+        gu.Controls.Add(_txtZTerm);
+        yu += 46;
+
         _txtZStep = MakeText(430, yu, 300, "1");
         _lblZStep = RowLabel("每层深度 mm", 12, yu);
         gu.Controls.Add(_lblZStep);
@@ -544,6 +551,7 @@ public sealed class OperationWindow : Form
         _btnPickZ.Visible = true;
         _btnPickZ.Location = new Point(630, (welding || abs) ? _txtZValues.Top : _txtZ0.Top);
         _lblZ0.Visible = _txtZ0.Visible = !abs;
+        _lblZTerm.Visible = _txtZTerm.Visible = !abs;
         _lblZStep.Visible = _txtZStep.Visible = !abs;
         _lblZCount.Visible = _txtZCount.Visible = !abs;
 
@@ -558,12 +566,13 @@ public sealed class OperationWindow : Form
         }
         else
         {
-            _lblZTip.Location = new Point(12, abs ? 130 : 268);
+            _lblZTip.Location = new Point(12, abs ? 130 : 322);
             _lblZTip.Text = "B 新工序（全功能加工）切削层：\r\n" +
                 "  · 绝对：只切一层，填一个 Z（相对 MCS，mm）；点「选模型点」取该点 Z（列表里有多个时取最高的那个）；\r\n" +
-                "  · 增量：多层用这个——起始 Z + 每层深度 + 层数；点「选模型点」取该点 Z 作为起始 Z；\r\n" +
+                "  · 增量：起始 Z、终止 Z（留空则用层数）、每层深度；起始 Z > 终止 Z 向下分层，反之向上；\r\n" +
+                "    填了终止 Z 时自动按「起始→终止」分层：约 距离/每层深度 层，余量压到终止 Z，Z 保留 3 位小数；\r\n" +
                 "  · 现有试验线按每层 Z 各画一遍（层间下刀暂不接）；后续再接选边曲线 / 搅拌头联动。";
-            _lblZPick.Location = new Point(12, abs ? 330 : 430);
+            _lblZPick.Location = new Point(12, abs ? 330 : 440);
         }
     }
 
@@ -975,6 +984,7 @@ public sealed class OperationWindow : Form
         g.Controls.Add(tip);
 
         _geoPage.Controls.Add(g);
+        CalcInput.Hook(_geoPage);
         _geoPage.ResumeLayout();
     }
 
@@ -1745,6 +1755,7 @@ public sealed class OperationWindow : Form
             ZMode = processType == "焊接" ? "绝对" : (_cmbZMode.SelectedItem?.ToString() ?? "绝对"),
             ZValues = zText,
             Z0 = ParseDecInRange(_txtZ0.Text, 0m, -10000m, 10000m),
+            ZTerm = (_txtZTerm?.Text ?? "").Trim(),
             ZStep = ParseDecInRange(_txtZStep.Text, 1m, 0.001m, 1000m),
             ZCount = (int)ParseDecInRange(_txtZCount.Text, 1m, 1m, 1000m),
             // v3 NX 风格进退刀（旧 ClosedEntry/OpenEntry/旧参数不再由界面赋值，保留 ToolpathSettings 默认值供旧属性 v2 兼容）

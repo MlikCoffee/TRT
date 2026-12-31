@@ -48,6 +48,8 @@ public sealed class ToolpathSettings
     public string ZMode = "绝对";     // 绝对 / 增量
     public string ZValues = "0";     // 绝对模式的 Z 列表（逗号分隔，相对 MCS）
     public decimal Z0 = 0.0m;
+    /// <summary>全功能加工增量：Z 终止（留空=沿用旧「起始+每层深度+层数」逻辑；填了则自动按起始→终止分层）</summary>
+    public string ZTerm = "";
     public decimal ZStep = 1.0m;
     public int ZCount = 1;
     /// <summary>全功能加工非切削移动：封闭进刀（螺旋 / 插削 / 沿形状斜进刀）</summary>

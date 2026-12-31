@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Windows.Forms;
 using NXOpen;
 using NXOpen.CAM;
@@ -321,6 +322,33 @@ class Program
         {
             try { NativeNcTest.Run(args[1]); }
             catch (Exception ex) { Console.WriteLine(">>> 异常: " + ex.GetType().Name + " " + ex.Message); }
+            return;
+        }
+
+        // 文本框简单浮点计算自测（--test-calc）
+        if (args.Any(a => a.Equals("--test-calc", StringComparison.OrdinalIgnoreCase)))
+        {
+            var cases = new (string expr, double expect)[]
+            {
+                ("10+2.5*2", 15), ("(10+2)*3", 36), ("7/2", 3.5), ("-1.5+2", 0.5),
+                ("1+2*3-4/2", 5), ("0.1+0.2", 0.3), ("100-(20+30)", 50), ("2*-3", -6)
+            };
+            bool ok = true;
+            foreach (var c in cases)
+            {
+                bool parsed = CalcInput.TryEval(c.expr, out double v);
+                double rounded = Math.Round(v, 3, MidpointRounding.AwayFromZero);
+                bool pass = parsed && Math.Abs(rounded - c.expect) < 1e-9;
+                if (!pass) ok = false;
+                Console.WriteLine($"  {c.expr} = {rounded.ToString("0.###", CultureInfo.InvariantCulture)} (expect {c.expect}) {(pass ? "OK" : "FAIL")}");
+            }
+            foreach (var bad in new[] { "TRT_OP", "10+", "1/0", "abc+1", "(1+2", "" })
+            {
+                bool parsed = CalcInput.TryEval(bad, out _);
+                if (parsed) ok = false;
+                Console.WriteLine($"  bad '{bad}' parsed={parsed} {(parsed ? "FAIL" : "OK")}");
+            }
+            Console.WriteLine("RESULT: " + (ok ? "PASS" : "FAIL"));
             return;
         }
 
