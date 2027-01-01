@@ -319,7 +319,7 @@
             this.numStepover.Size = new System.Drawing.Size(462, 30);
             this.numStepover.TabIndex = 15;
             this.numStepover.TextAlign = System.Windows.Forms.HorizontalAlignment.Right;
-            this.numStepover.Value = new decimal(new int[] { 70, 0, 0, 0 });
+            this.numStepover.Value = new decimal(new int[] { 10, 0, 0, 0 });   // 默认步距模式=刀具百分比（用户 2027-01-01 定），默认 10 = %刀具直径
             // 
             // lblStockSide
             // 
