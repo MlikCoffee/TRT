@@ -25,8 +25,8 @@ public sealed class ToolpathSettings
     /// </summary>
     public string ToolSide = "开";
 
-    /// <summary>步距模式（恒定 / 刀具百分比 / 残余高度）</summary>
-    public string StepoverType = "恒定";
+    /// <summary>步距模式（恒定 / 刀具百分比 / 残余高度）；默认刀具百分比（用户 2027-01-01 定）</summary>
+    public string StepoverType = "刀具百分比";
 
     // ---- 径向分层（附加刀路）----
     /// <summary>附加刀路数（径向分层的道次数）；0 = 不启用。仅「平面铣 / 全功能加工」+「轮廓」模式生效。</summary>
@@ -42,7 +42,7 @@ public sealed class ToolpathSettings
     /// <summary>是否「使底面余量与侧面余量一致」</summary>
     public bool FloorSameAsSide = false;
 
-    public decimal Stepover = 70m;
+    public decimal Stepover = 10m;
     public decimal StockSide = 0.0m;
     public decimal StockFloor = 0.0m;
     public decimal DepthPerCut = 1.0m;
@@ -179,7 +179,7 @@ public sealed partial class ToolpathPanel : UserControl
 
         if (cmbType.Items.Count > 0) cmbType.SelectedIndex = 0;
         if (cmbCutPattern.Items.Count > 0) cmbCutPattern.SelectedIndex = 0;   // 跟随部件
-        if (cmbStepoverType.Items.Count > 0) cmbStepoverType.SelectedIndex = 0; // 恒定
+        if (cmbStepoverType.Items.Count > 0) cmbStepoverType.SelectedIndex = 1; // 刀具百分比（默认，用户 2027-01-01 定）
         if (cmbCutDepthType.Items.Count > 0) cmbCutDepthType.SelectedIndex = 0; // 恒定
 
         // 余量联动：勾选后底面余量跟随侧壁余量

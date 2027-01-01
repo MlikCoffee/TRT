@@ -1860,6 +1860,45 @@ internal static class NativeNcTest
                 allOk &= okAp && okN && okStep;
             }
 
+            // A2 步距=刀具百分比 + 附加刀路 + 多层（组合坑：PercentToolFlat 会把边界集顶面 Plane 重置回底面 → 只出一层）
+            var st2 = Base("TRT_RP_PLANAR_PCT", "平面铣");
+            st2.CutPattern = "轮廓";
+            st2.ToolSide = "开";
+            st2.StepoverType = "刀具百分比";
+            st2.Stepover = 10m;
+            st2.CutDepthType = "恒定";
+            st2.DepthPerCut = 10m;       // 多层：顶面/底面之间约 10 层
+            st2.RadialPassCount = 2;
+            bool ok2 = OpCreate.OnPart(s, part, "mill_planar", "PLANAR_MILL", st2.OperationName, "D12",
+                st2, default, log, skipGenerate: false, boundaryTags: boundaryTags, floorTag: bottomFace, topTag: topFace);
+            if (!ok2)
+            {
+                log("  [失败] 刀具百分比步距 + 附加刀路 平面铣创建失败: " + OpCreate.LastFailure);
+                allOk = false;
+            }
+            else
+            {
+                var op2 = setup.CAMOperationCollection.ToArray().OfType<CamOperation>()
+                    .First(x => x.Name.StartsWith(st2.OperationName, StringComparison.OrdinalIgnoreCase));
+                var chains2 = SplitCutChains(ReadMotions(op2, log), poly);
+                var zGroups = chains2.GroupBy(c => Math.Round(c.z, 3)).OrderBy(g => g.Key).ToList();
+                double len2 = 0; try { len2 = op2.GetToolpathLength(); } catch { }
+                log($"  步距=刀具百分比 + 附加刀路 2 道 + 每刀深度 10mm：Z 层数={zGroups.Count} 切削链总数={chains2.Count} 刀轨长度={F(len2)}");
+                foreach (var g in zGroups.Take(3))
+                    log($"    Z={g.Key} 的链数={g.Count()}");
+                int ap2 = -1;
+                object? b2 = setup.CAMOperationCollection.CreatePlanarMillingBuilder(op2);
+                try { if (b2 is PlanarMillingBuilder pmb2) ap2 = pmb2.AdditionalPasses; }
+                catch { }
+                finally { try { b2?.GetType().GetMethod("Destroy", Type.EmptyTypes)?.Invoke(b2, null); } catch { } }
+
+                bool okLayers = zGroups.Count > 1;                                   // 分层没被步距类型重置顶面
+                bool okPerLayer = zGroups.All(g => g.Count() == 3);                  // 每层 3 条链（基准 + 2 条附加）
+                bool okAp2 = ap2 == 2;
+                log($"  AdditionalPasses=2 {Mark(okAp2)}；Z 层数>1 {Mark(okLayers)}（{zGroups.Count}）；每层链数=3 {Mark(okPerLayer)}");
+                allOk &= okAp2 && okLayers && okPerLayer;
+            }
+
             // ================= B 全功能加工 =================
             log("=== B 全功能加工：径向分层（TRT_RADIAL_* → 引擎展开多道）===");
             if (!TryFindEdgeFaceTags(part, out Tag edgeTag, out Tag _faceTag))

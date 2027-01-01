@@ -365,8 +365,8 @@ public sealed class OperationWindow : Form
         g2.Controls.Add(_cmbStepType);
         y += 42;
 
-        _txtStep = MakeText(430, y, 300, "70");
-        _lblStep = RowLabel("步距 mm", 12, y);
+        _txtStep = MakeText(430, y, 300, "10");
+        _lblStep = RowLabel("步距 %", 12, y);   // 默认模式=刀具百分比（用户 2027-01-01 定），标签随模式自动切换
         g2.Controls.Add(_lblStep);
         g2.Controls.Add(_txtStep);
 
@@ -471,17 +471,17 @@ public sealed class OperationWindow : Form
         _cmbStepType.Items.AddRange(isUser
             ? new object[] { "恒定", "刀具百分比" }
             : new object[] { "恒定", "刀具百分比", "残余高度" });
-        _cmbStepType.SelectedIndex = 0;
+        // 默认「刀具百分比」（用户 2027-01-01 定）：步距按刀具直径百分比（D12/10% = 1.2mm）
+        _cmbStepType.SelectedIndex = 1;
 
         UpdateStepLabel();
     }
 
-    /// <summary>全功能加工选「刀具百分比」时，步距标签改成 %；其余仍是 mm</summary>
+    /// <summary>步距模式=「刀具百分比」时标签改成 %；恒定 / 残余高度仍是 mm（平面铣同样适用）</summary>
     private void UpdateStepLabel()
     {
         if (_lblStep == null) return;
-        bool isUser = SelectedOperationType == "全功能加工";
-        bool pct = isUser && _cmbStepType.SelectedItem?.ToString() == "刀具百分比";
+        bool pct = _cmbStepType.SelectedItem?.ToString() == "刀具百分比";
         _lblStep.Text = pct ? "步距 %" : "步距 mm";
     }
 
@@ -1825,7 +1825,7 @@ public sealed class OperationWindow : Form
             FaceNames = $"{_cutSets.Count} 个集",
             CutPattern = _cmbPattern.SelectedItem?.ToString() ?? "跟随部件",
             StepoverType = _cmbStepType.SelectedItem?.ToString() ?? "恒定",
-            Stepover = ParseDecInRange(_txtStep.Text, 70m, 0.01m, 10000m),
+            Stepover = ParseDecInRange(_txtStep.Text, 10m, 0.01m, 10000m),
             // 径向分层（附加刀路）：只有「平面铣 / 全功能加工」+「轮廓」模式才生效，其它一律 0 道
             RadialPassCount = RadialApplicable()
                 ? (int)ParseDecInRange(_txtRadialPasses?.Text ?? "0", 0m, 0m, 64m)
