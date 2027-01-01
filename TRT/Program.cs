@@ -368,6 +368,22 @@ class Program
             return;
         }
 
+        // 径向分层 / 附加刀路探针（--probe-radial <副本.prt>）
+        if (args.Length >= 2 && args[0].Equals("--probe-radial", StringComparison.OrdinalIgnoreCase))
+        {
+            try { NativeNcTest.ProbeRadial(args[1]); }
+            catch (Exception ex) { Console.WriteLine(">>> 异常: " + ex.GetType().Name + " " + ex.Message); }
+            return;
+        }
+
+        // 径向分层 / 附加刀路 —— 生产路径验证（--probe-radial-prod <副本.prt>）
+        if (args.Length >= 2 && args[0].Equals("--probe-radial-prod", StringComparison.OrdinalIgnoreCase))
+        {
+            try { NativeNcTest.ProbeRadialProd(args[1]); }
+            catch (Exception ex) { Console.WriteLine(">>> 异常: " + ex.GetType().Name + " " + ex.Message); }
+            return;
+        }
+
         // 修改已有原生工序非切削参数探针（--probe-edit-existing <副本.prt>）
         if (args.Length >= 2 && args[0].Equals("--probe-edit-existing", StringComparison.OrdinalIgnoreCase))
         {

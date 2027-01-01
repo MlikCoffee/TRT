@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Text;
 using NXOpen;
 using NXOpen.CAM;
@@ -1269,6 +1270,680 @@ internal static class NativeNcTest
             return true;
         }
         catch { return false; }
+    }
+
+    /// <summary>
+    /// 找最高/最低的**平面**面（按包围盒 Z）——径向探针要用顶面的平面边构成闭环。
+    /// 原来的 TryFindTopBottomFaces 按 AskFaceData 的点取 Z，可能选中圆柱面（点恰好在高位）。
+    /// </summary>
+    private static bool TryFindPlanarTopBottomFaces(Part w, out Tag topTag, out Tag bottomTag)
+    {
+        topTag = default;
+        bottomTag = default;
+        double topZ = double.MinValue, botZ = double.MaxValue;
+        NXOpen.UF.UFSession? uf = NxRemoting.Uf;
+        if (uf == null) return false;
+        try
+        {
+            foreach (TaggedObject bo in w.Bodies.ToArray())
+            {
+                if (bo is not Body b) continue;
+                foreach (Face f in b.GetFaces())
+                {
+                    try
+                    {
+                        if (f.SolidFaceType != Face.FaceType.Planar) continue;
+                        double[] pt = new double[3], dir = new double[3], box = new double[6];
+                        uf.Modl.AskFaceData(f.Tag, out int ft, pt, dir, box,
+                            out double radius, out double radData, out int normDir);
+                        // 只认水平面（法向 |Z|≈1），竖直平面不能当底面
+                        bool horizontal = Math.Abs(dir[2]) >= 0.9;
+                        Console.WriteLine($"    [dbg] 平面 face #{Convert.ToInt32(f.Tag)} Z=[{F(box[2])},{F(box[5])}] 法向=({F(dir[0])},{F(dir[1])},{F(dir[2])}){(horizontal ? " 水平" : " 竖直-跳过")}");
+                        if (!horizontal) continue;
+                        if (box[5] > topZ) { topZ = box[5]; topTag = f.Tag; }
+                        if (box[2] < botZ) { botZ = box[2]; bottomTag = f.Tag; }
+                    }
+                    catch { }
+                }
+            }
+        }
+        catch { }
+        bool ok = Convert.ToInt32(topTag) != 0 && Convert.ToInt32(bottomTag) != 0 && topZ - botZ > 1e-6;
+        if (ok) Console.WriteLine($"  找到平面顶面 Z={F(topZ)} / 平面底面 Z={F(botZ)}");
+        return ok;
+    }
+
+    /// <summary>
+    /// 取顶面的全部边，并按共享顶点串成有序闭环（用于平面铣轮廓边界 + 径向偏移参考线）。
+    /// </summary>
+    private static List<Edge> TopFaceEdgesInLoop(Part w, Tag topFaceTag)
+    {
+        var edges = new List<Edge>();
+        try
+        {
+            foreach (TaggedObject bo in w.Bodies.ToArray())
+            {
+                if (bo is not Body b) continue;
+                foreach (Face f in b.GetFaces())
+                {
+                    if (Convert.ToInt32(f.Tag) != Convert.ToInt32(topFaceTag)) continue;
+                    Edge[] fe = f.GetEdges();
+                    Console.WriteLine($"    [dbg] 顶面 face #{Convert.ToInt32(f.Tag)} 类型={f.SolidFaceType} 边数={fe.Length}");
+                    edges.AddRange(fe);
+                }
+            }
+        }
+        catch (Exception ex) { Console.WriteLine("    [dbg] 收集边异常: " + ex.Message); }
+        if (edges.Count <= 2) return edges;
+
+        // 按端点坐标串成闭环
+        static string Key(Point3d p) =>
+            Math.Round(p.X, 4).ToString("F4", CultureInfo.InvariantCulture) + "_" +
+            Math.Round(p.Y, 4).ToString("F4", CultureInfo.InvariantCulture) + "_" +
+            Math.Round(p.Z, 4).ToString("F4", CultureInfo.InvariantCulture);
+
+        var vmap = new Dictionary<string, Edge>();
+        foreach (Edge e in edges)
+        {
+            try
+            {
+                e.GetVertices(out Point3d v1, out Point3d v2);
+                string k1 = Key(v1);
+                if (!vmap.ContainsKey(k1)) vmap[k1] = e;
+            }
+            catch { }
+        }
+        var ordered = new List<Edge>();
+        var used = new HashSet<int>();
+        Edge? start = edges[0];
+        ordered.Add(start);
+        used.Add(Convert.ToInt32(start.Tag));
+        Point3d curEnd;
+        try { start.GetVertices(out _, out curEnd); } catch { return ordered; }
+        string curKey = Key(curEnd);
+        for (int step = 0; step < edges.Count; step++)
+        {
+            if (!vmap.TryGetValue(curKey, out Edge? next) || used.Contains(Convert.ToInt32(next.Tag))) break;
+            ordered.Add(next);
+            used.Add(Convert.ToInt32(next.Tag));
+            try
+            {
+                next.GetVertices(out Point3d a, out Point3d b);
+                string ka = Key(a), kb = Key(b);
+                curKey = ka == curKey ? kb : ka;
+            }
+            catch { break; }
+        }
+        return ordered;
+    }
+
+    /// <summary>把边离散成折线点（XY）</summary>
+    private static List<(double x, double y)> SampleEdgesPolyline(List<Edge> edges)
+    {
+        var poly = new List<(double, double)>();
+        NXOpen.UF.UFSession? uf = NxRemoting.Uf;
+        foreach (Edge e in edges)
+        {
+            double[]? pts = null;
+            int num = 0;
+            try { uf?.Modl.AskCurvePoints(e.Tag, 0.05, 0.1, 0.0, out num, out pts); } catch { }
+            if (pts == null) continue;
+            for (int k = 0; k < num; k++) poly.Add((pts[k * 3], pts[k * 3 + 1]));
+        }
+        return poly;
+    }
+
+    /// <summary>把刀轨里的切削运动按链分组：连续 Cut/FirstCut 算一条链，中间被非切削运动断开</summary>
+    private sealed class ChainInfo
+    {
+        public int Motions;
+        public List<(double x, double y)> Points = new List<(double, double)>();
+        public List<double> Zs = new List<double>();
+    }
+
+    /// <summary>
+    /// 统计刀轨里的运动：按 MotionType 分类，并取出所有运动终点（保持顺序）。
+    /// 用 path.IsToolpathEventAMotion 拿运动类型（PathLinearMotion.MotionType 在 Remoting 下不可靠）。
+    /// </summary>
+    private static List<(NXOpen.CAM.CamPathMotionType type, double x, double y, double z)> ReadMotions(
+        CamOperation op, Action<string> log)
+    {
+        var list = new List<(NXOpen.CAM.CamPathMotionType, double, double, double)>();
+        try
+        {
+            NXOpen.CAM.Path? path = op.GetPath();
+            if (path == null) { log("  [警告] 刀轨为空"); return list; }
+            NXOpen.CAM.PathEvent? ev = path.GetFirstEvent();
+            int guard = 0;
+            while (ev != null && guard++ < 400000)
+            {
+                bool isMotion = false;
+                NXOpen.CAM.CamPathMotionType mt = NXOpen.CAM.CamPathMotionType.Undefined;
+                try { isMotion = path.IsToolpathEventAMotion(ev, out mt, out _); } catch { }
+                if (isMotion)
+                {
+                    Point3d? ep = null;
+                    try { NXOpen.CAM.PathLinearMotion? lm = path.GetLinearMotion(ev); if (lm != null) ep = lm.EndPoint; } catch { }
+                    if (!ep.HasValue)
+                    {
+                        try { NXOpen.CAM.PathCircularMotion? cm = path.GetCircularMotion(ev); if (cm != null) ep = cm.EndPoint; } catch { }
+                    }
+                    if (!ep.HasValue)
+                    {
+                        try { NXOpen.CAM.PathHelixMotion? hm = path.GetHelixMotion(ev); if (hm != null) ep = hm.EndPoint; } catch { }
+                    }
+                    if (ep.HasValue) list.Add((mt, ep.Value.X, ep.Value.Y, ep.Value.Z));
+                    else list.Add((mt, double.NaN, double.NaN, double.NaN));
+                }
+                try { ev = ev.GetNext(); } catch { ev = null; }
+            }
+        }
+        catch (Exception ex)
+        {
+            Exception actual = ex.InnerException ?? ex;
+            log("  [警告] 读刀轨运动失败: " + actual.GetType().Name + ": " + actual.Message);
+        }
+        return list;
+    }
+
+    /// <summary>
+    /// 把运动序列按「连续切削」切成一条条链（=一条轮廓环），
+    /// 返回每条链：运动数、切削运动数、相对参考折线的中位径向偏移。
+    /// </summary>
+    private static List<(int motions, int cuts, double offset, double z, double radius, double len)> SplitCutChains(
+        List<(NXOpen.CAM.CamPathMotionType type, double x, double y, double z)> motions,
+        List<(double x, double y)> poly)
+    {
+        var chains = new List<(int, int, double, double, double, double)>();
+        // 边界折线的形心（圆形边界时就是圆心），用来量每条链的半径从而判断偏置方向
+        double cx = 0, cy = 0;
+        if (poly.Count > 0)
+        {
+            foreach (var p in poly) { cx += p.x; cy += p.y; }
+            cx /= poly.Count; cy /= poly.Count;
+        }
+        int idx = 0;
+        while (idx < motions.Count)
+        {
+            var t = motions[idx].type;
+            bool isCut = t == NXOpen.CAM.CamPathMotionType.Cut || t == NXOpen.CAM.CamPathMotionType.FirstCut;
+            if (!isCut) { idx++; continue; }
+            // 找到这一段连续切削的结束
+            int end = idx;
+            while (end + 1 < motions.Count)
+            {
+                var nt = motions[end + 1].type;
+                if (nt == NXOpen.CAM.CamPathMotionType.Cut || nt == NXOpen.CAM.CamPathMotionType.FirstCut) end++;
+                else break;
+            }
+            var seg = motions.Skip(idx).Take(end - idx + 1).ToList();
+            int cuts = seg.Count(m => m.type == NXOpen.CAM.CamPathMotionType.Cut || m.type == NXOpen.CAM.CamPathMotionType.FirstCut);
+            var segPts = seg.Where(m => !double.IsNaN(m.x)).Select(m => (m.x, m.y)).ToList();
+            double off = MedianOffsetToPolyline(segPts, poly);
+            double z = seg.Count > 0 && !double.IsNaN(seg[0].z) ? seg[0].z : double.NaN;
+            double radius = double.NaN, len = double.NaN;
+            if (segPts.Count > 0)
+            {
+                var radii = segPts.Select(p => Math.Sqrt((p.x - cx) * (p.x - cx) + (p.y - cy) * (p.y - cy))).OrderBy(v => v).ToList();
+                radius = radii[radii.Count / 2];
+                double acc = 0;
+                for (int i = 0; i + 1 < segPts.Count; i++)
+                {
+                    double ddx = segPts[i + 1].x - segPts[i].x, ddy = segPts[i + 1].y - segPts[i].y;
+                    acc += Math.Sqrt(ddx * ddx + ddy * ddy);
+                }
+                len = acc;
+            }
+            chains.Add((seg.Count, cuts, off, z, radius, len));
+            idx = end + 1;
+        }
+        return chains;
+    }
+
+    /// <summary>点到折线的最小距离（中位数）——用来量各条切削链相对边界边的径向偏移</summary>
+    private static double MedianOffsetToPolyline(List<(double x, double y)> pts, List<(double x, double y)> poly)
+    {
+        if (pts.Count == 0 || poly.Count < 2) return double.NaN;
+        var dists = new List<double>();
+        foreach (var q in pts)
+        {
+            double best = double.MaxValue;
+            for (int i = 0; i + 1 < poly.Count; i++)
+            {
+                double ax = poly[i].x, ay = poly[i].y, bx = poly[i + 1].x, by = poly[i + 1].y;
+                double dx = bx - ax, dy = by - ay;
+                double len2 = dx * dx + dy * dy;
+                if (len2 < 1e-12) continue;
+                double t = ((q.x - ax) * dx + (q.y - ay) * dy) / len2;
+                t = Math.Max(0, Math.Min(1, t));
+                double px = ax + t * dx, py = ay + t * dy;
+                double d = Math.Sqrt((q.x - px) * (q.x - px) + (q.y - py) * (q.y - py));
+                if (d < best) best = d;
+            }
+            if (best < double.MaxValue) dists.Add(best);
+        }
+        if (dists.Count == 0) return double.NaN;
+        dists.Sort();
+        return dists[dists.Count / 2];
+    }
+
+    /// <summary>
+    /// 反射写属性：属性本身可写则直接写；若是 builder（含 Value 子属性）则写 Value。
+    /// 全部异常都吃掉并记录，避免一个用例失败连带整轮探针中断。
+    /// </summary>
+    private static void TrySet(object target, string propName, object value, Action<string> log, string tag)
+    {
+        try
+        {
+            PropertyInfo? pi = target.GetType().GetProperty(propName);
+            if (pi == null) { log($"    [{tag}] 找不到属性 {propName}"); return; }
+            if (pi.CanWrite)
+            {
+                pi.SetValue(target, value);
+                log($"    [{tag}] {propName} = {value} (直接写入)");
+                return;
+            }
+            object? inner = pi.GetValue(target);
+            if (inner == null) { log($"    [{tag}] {propName} 为 null"); return; }
+            PropertyInfo? vp = inner.GetType().GetProperty("Value");
+            if (vp == null || !vp.CanWrite) { log($"    [{tag}] {propName} 无法写入（无 Value）"); return; }
+            vp.SetValue(inner, value);
+            log($"    [{tag}] {propName}.Value = {value}");
+        }
+        catch (Exception ex)
+        {
+            Exception actual = ex.InnerException ?? ex;
+            log($"    [{tag}] {propName} 写入失败: {actual.GetType().Name}: {actual.Message}");
+        }
+    }
+
+    /// <summary>
+    /// 径向分层 / 附加刀路探针（--probe-radial &lt;副本.prt&gt;）：
+    /// 判定 NX 平面铣「附加刀路」到底由哪套 API 驱动：
+    ///   A 基线（不加附加刀路）
+    ///   B PlanarMillingBuilder.AdditionalPasses = 2（Boundary Additional Passes）
+    ///   C MultiplePasses（DoSidePasses / NumberOfSidePasses / SideIncrement=10）
+    ///   D BndStepover.AdditionalPasses = 2（步距组里的附加刀路）
+    /// 指标：切削链数（=轮廓环数）、每条链相对边界边的中位偏移、刀轨长度、Z 层数。
+    /// </summary>
+    public static void ProbeRadial(string? partPath)
+    {
+        var report = new List<string>();
+        Action<string> log = s => { Console.WriteLine(s); report.Add(s); };
+        string? reportPath = null;
+        try
+        {
+            if (string.IsNullOrWhiteSpace(partPath)) { log("用法: TRT.exe --probe-radial <副本.prt>"); return; }
+            partPath = partPath!.Trim('"');
+            if (string.Equals(IOPath.GetFileName(partPath), "Test1_ui.prt", StringComparison.OrdinalIgnoreCase))
+            {
+                log("[失败] 请使用测试副本（不要直接对 Test1_ui.prt 运行；本命令会保存/关闭部件）。");
+                return;
+            }
+            reportPath = IOPath.Combine(IOPath.GetDirectoryName(partPath) ?? ".", "radialtest_result.txt");
+
+            NxRemoting.Connect(NxRemoting.DefaultPort, log);
+            Session s = NxRemoting.Session!;
+            Part part = OpenOrGet(s, partPath);
+            s.Parts.SetWork(part);
+            CAMSetup? setup = part.CAMSetup;
+            if (setup == null) { log("[失败] 不是加工部件"); log("RESULT: FAIL"); return; }
+            if (!TryFindPlanarTopBottomFaces(part, out Tag topFace, out Tag bottomFace))
+            { log("[失败] 没找到平面顶面/底面"); log("RESULT: FAIL"); return; }
+            // 顶面可能是圆形（单条闭合边），也可能是多边面 → 取顶面全部边即可（NX 轮廓可闭合）
+            List<Edge> loop = TopFaceEdgesInLoop(part, topFace);
+            if (loop.Count < 1) { log("[失败] 顶面没有边，无法构成边界"); log("RESULT: FAIL"); return; }
+            Tag[] boundaryTags = loop.Select(e => e.Tag).ToArray();
+            log($"  顶面 tag=#{Convert.ToInt32(topFace)}  底面 tag=#{Convert.ToInt32(bottomFace)}  边界边数={loop.Count}");
+
+            // 边界折线（用于量径向偏移）
+            List<(double x, double y)> poly = SampleEdgesPolyline(loop);
+            log($"  边界折线点数={poly.Count}");
+
+            var cases = new (string name, Action<PlanarMillingBuilder> apply)[]
+            {
+                ("A 基线", pb => { }),
+                ("B AdditionalPasses=2", pb => { pb.AdditionalPasses = 2; }),
+                ("C MultiplePasses 侧向2道@10mm", pb =>
+                {
+                    object? mpObj = null;
+                    try { mpObj = typeof(PlanarMillingBuilder).GetProperty("MultiplePasses")?.GetValue(pb); }
+                    catch (Exception e) { log("    [C] 取 MultiplePasses 失败: " + e.Message); return; }
+                    log("    [C] MultiplePasses = " + (mpObj == null ? "(null)" : mpObj.GetType().FullName));
+                    if (mpObj == null) return;
+                    TrySet(mpObj, "DoSidePasses", true, log, "C");
+                    TrySet(mpObj, "NumberOfSidePasses", 2, log, "C");
+                    TrySet(mpObj, "SideIncrement", 10.0, log, "C");
+                }),
+                ("D BndStepover.AdditionalPasses=2", pb => { pb.BndStepover.AdditionalPasses = 2; }),
+                ("E AdditionalPasses=1", pb => { pb.AdditionalPasses = 1; }),
+                ("F AdditionalPasses=2 + 步距20", pb =>
+                {
+                    pb.AdditionalPasses = 2;
+                    TrySet(pb.BndStepover, "DistanceBuilder", 20.0, log, "F");
+                }),
+                ("G AdditionalPasses=3 步距10", pb => { pb.AdditionalPasses = 3; }),
+                ("H AdditionalPasses=4 步距5", pb =>
+                {
+                    pb.AdditionalPasses = 4;
+                    TrySet(pb.BndStepover, "DistanceBuilder", 5.0, log, "H");
+                }),
+                ("I AdditionalPasses=2 步距15", pb =>
+                {
+                    pb.AdditionalPasses = 2;
+                    TrySet(pb.BndStepover, "DistanceBuilder", 15.0, log, "I");
+                }),
+            };
+
+            var results = new List<(string name, double len, string offsets, string types)>();
+            for (int ci = 0; ci < cases.Length; ci++)
+            {
+                var c = cases[ci];
+                log($"=== 用例 {c.name} ===");
+
+                // 每个用例单独建一个新工序：名字唯一，且用「前后差集」精确定位刚建出来的那个
+                string opBaseName = "TRT_RADIAL_CASE" + (char)('A' + ci);
+                var st = Base(opBaseName, "平面铣");
+                st.CutPattern = "轮廓";
+                st.ToolSide = "开";
+                st.StepoverType = "恒定";
+                st.Stepover = 10m;
+                st.CutDepthType = "恒定";
+                st.DepthPerCut = 1000m;      // 单层：只测径向，不测深度
+                var namesBefore = new HashSet<string>(setup.CAMOperationCollection.ToArray()
+                    .OfType<CamOperation>().Select(x => x.Name), StringComparer.OrdinalIgnoreCase);
+                bool made = OpCreate.OnPart(s, part, "mill_planar", "PLANAR_MILL", opBaseName, "D12",
+                    st, default, log, skipGenerate: true, boundaryTags: boundaryTags, floorTag: bottomFace, topTag: topFace);
+                if (!made)
+                {
+                    log("  [失败] 创建平面铣失败: " + OpCreate.LastFailure);
+                    log("RESULT: FAIL");
+                    return;
+                }
+                var newOps = setup.CAMOperationCollection.ToArray().OfType<CamOperation>()
+                    .Where(x => !namesBefore.Contains(x.Name)).ToList();
+                if (newOps.Count != 1)
+                {
+                    log($"  [失败] 新建工序数量异常: {newOps.Count}（期望 1）");
+                    log("RESULT: FAIL");
+                    return;
+                }
+                string createdName = newOps[0].Name;
+                log($"  新建工序: {createdName}");
+
+                CamOperation op = newOps[0];
+                object? b = setup.CAMOperationCollection.CreatePlanarMillingBuilder(op);
+                try
+                {
+                    var pb = (PlanarMillingBuilder)b!;
+                    // 先清零所有候选旋钮，避免用例之间互相污染
+                    try { pb.AdditionalPasses = 0; } catch { }
+                    try { pb.BndStepover.AdditionalPasses = 0; } catch { }
+                    try { pb.MultiplePasses.DoSidePasses = false; } catch { }
+                    c.apply(pb);
+                    pb.Commit();
+                }
+                catch (Exception ex)
+                {
+                    Exception actual = ex.InnerException ?? ex;
+                    log("  [警告] 设置参数失败: " + actual.GetType().Name + ": " + actual.Message);
+                }
+                finally
+                {
+                    try { b?.GetType().GetMethod("Destroy", Type.EmptyTypes)?.Invoke(b, null); } catch { }
+                }
+
+                op = setup.CAMOperationCollection.ToArray().OfType<CamOperation>()
+                    .FirstOrDefault(x => x.Name == createdName) ?? op;
+
+                try { setup.GenerateToolPath(new NXOpen.CAM.CAMObject[] { op }); }
+                catch (Exception ex)
+                {
+                    Exception actual = ex.InnerException ?? ex;
+                    log("  [警告] 生成失败: " + actual.GetType().Name + ": " + actual.Message);
+                }
+
+                var motions = ReadMotions(op, log);
+                double len = -1;
+                try { len = op.GetToolpathLength(); } catch { }
+                var typeCount = motions.GroupBy(m => m.type).OrderBy(g => g.Key.ToString())
+                    .Select(g => $"{g.Key}={g.Count()}");
+                List<(int motions, int cuts, double offset, double z, double radius, double len)> chains = SplitCutChains(motions, poly);
+                int zs = motions.Where(m => !double.IsNaN(m.z)).Select(m => Math.Round(m.z, 3)).Distinct().Count();
+                log($"  运动总数={motions.Count}  刀轨长度={F(len)}  Z 层数={zs}");
+                log($"  运动类型分布: {string.Join(", ", typeCount)}");
+                log($"  切削链数={chains.Count}（每条链 = 一圈轮廓）");
+                for (int i = 0; i < chains.Count; i++)
+                    log($"    链{i + 1}: 运动={chains[i].motions} 切削={chains[i].cuts} 中位径向偏移={F(chains[i].offset)}mm 半径={F(chains[i].radius)}mm 链长={F(chains[i].len)}mm Z={F(chains[i].z)}");
+                string chainText = string.Join(" | ", chains.Select(c => $"R{F(c.radius)}/偏{F(c.offset)}mm×{c.cuts}"));
+                results.Add((c.name, len, chainText, string.Join(", ", typeCount)));
+            }
+
+            log("=== 判定 ===");
+            foreach (var r in results)
+                log($"  {r.name}: 长度={F(r.len)} 各链偏移=[{r.offsets}] 类型={r.types}");
+            log("  说明: 链数增加 = 径向多了一圈轮廓；偏移差 = 径向间距。");
+            log("RESULT: PASS");
+            s.Parts.SaveAll(out _, out _);
+            s.Parts.CloseAll(BasePart.CloseModified.CloseModified, null);
+        }
+        catch (Exception ex)
+        {
+            Exception actual = ex.InnerException ?? ex;
+            log("[异常] " + actual.GetType().Name + ": " + actual.Message);
+            log("RESULT: FAIL");
+        }
+        finally
+        {
+            if (!string.IsNullOrEmpty(reportPath))
+            {
+                try { File.WriteAllText(reportPath!, string.Join(Environment.NewLine, report), new UTF8Encoding(false)); } catch { }
+            }
+        }
+    }
+
+    /// <summary>
+    /// 径向分层 / 附加刀路 —— 生产路径探针（--probe-radial-prod &lt;副本.prt&gt;）：
+    ///   A 平面铣：OpCreate 写 PlanarMillingBuilder.AdditionalPasses → 读回 + 切削链数（1 → N+1）+ 径向间距
+    ///   B 全功能加工：OpCreate 写 TRT_RADIAL_* 属性 → UDOP 读属性 → 引擎展开多道 → 属性读回 + 切削链数 + 间距
+    /// 判据：切削链数 = 附加刀路数 + 1；相邻链径向间距 ≈ 步距（±0.3mm）。
+    /// </summary>
+    public static void ProbeRadialProd(string? partPath)
+    {
+        var report = new List<string>();
+        Action<string> log = s => { Console.WriteLine(s); report.Add(s); };
+        string? reportPath = null;
+        try
+        {
+            if (string.IsNullOrWhiteSpace(partPath)) { log("用法: TRT.exe --probe-radial-prod <副本.prt>"); return; }
+            partPath = partPath!.Trim('"');
+            if (string.Equals(IOPath.GetFileName(partPath), "Test1_ui.prt", StringComparison.OrdinalIgnoreCase))
+            {
+                log("[失败] 请使用测试副本（不要直接对 Test1_ui.prt 运行；本命令会保存/关闭部件）。");
+                return;
+            }
+            reportPath = IOPath.Combine(IOPath.GetDirectoryName(partPath) ?? ".", "radialprod_result.txt");
+
+            NxRemoting.Connect(NxRemoting.DefaultPort, log);
+            Session s = NxRemoting.Session!;
+            Part part = OpenOrGet(s, partPath);
+            s.Parts.SetWork(part);
+            CAMSetup? setup = part.CAMSetup;
+            if (setup == null) { log("[失败] 不是加工部件"); log("RESULT: FAIL"); return; }
+            bool allOk = true;
+
+            // ================= A 平面铣 =================
+            log("=== A 平面铣：附加刀路（AdditionalPasses，径向间距=步距）===");
+            if (!TryFindPlanarTopBottomFaces(part, out Tag topFace, out Tag bottomFace))
+            { log("[失败] 没找到平面顶面/底面"); log("RESULT: FAIL"); return; }
+            List<Edge> loop = TopFaceEdgesInLoop(part, topFace);
+            if (loop.Count < 1) { log("[失败] 顶面没有边，无法构成边界"); log("RESULT: FAIL"); return; }
+            Tag[] boundaryTags = loop.Select(e => e.Tag).ToArray();
+            List<(double x, double y)> poly = SampleEdgesPolyline(loop);
+            log($"  顶面 tag=#{Convert.ToInt32(topFace)} 底面 tag=#{Convert.ToInt32(bottomFace)} 边界边数={loop.Count} 折线点={poly.Count}");
+
+            // A0 基线：0 道附加刀路
+            var st0 = Base("TRT_RP_PLANAR_0", "平面铣");
+            st0.CutPattern = "轮廓";
+            st0.ToolSide = "开";
+            st0.StepoverType = "恒定";
+            st0.Stepover = 10m;
+            st0.CutDepthType = "恒定";
+            st0.DepthPerCut = 1000m;      // 单层：只测径向
+            st0.RadialPassCount = 0;
+            bool ok0 = OpCreate.OnPart(s, part, "mill_planar", "PLANAR_MILL", st0.OperationName, "D12",
+                st0, default, log, skipGenerate: false, boundaryTags: boundaryTags, floorTag: bottomFace, topTag: topFace);
+            if (!ok0)
+            {
+                log("  [失败] 基线平面铣创建失败: " + OpCreate.LastFailure);
+                allOk = false;
+            }
+            else
+            {
+                var op0 = setup.CAMOperationCollection.ToArray().OfType<CamOperation>()
+                    .First(x => x.Name.StartsWith(st0.OperationName, StringComparison.OrdinalIgnoreCase));
+                var chains0 = SplitCutChains(ReadMotions(op0, log), poly);
+                double len0 = 0; try { len0 = op0.GetToolpathLength(); } catch { }
+                log($"  基线（附加刀路 0 道）：切削链数={chains0.Count} 刀轨长度={F(len0)}");
+                bool okc0 = chains0.Count == 1;
+                log($"  基线链数 = 1 {Mark(okc0)}");
+                allOk &= okc0;
+            }
+
+            // A1 附加刀路 2 道（步距 10）
+            var st1 = Base("TRT_RP_PLANAR_2", "平面铣");
+            st1.CutPattern = "轮廓";
+            st1.ToolSide = "开";
+            st1.StepoverType = "恒定";
+            st1.Stepover = 10m;
+            st1.CutDepthType = "恒定";
+            st1.DepthPerCut = 1000m;
+            st1.RadialPassCount = 2;
+            bool ok1 = OpCreate.OnPart(s, part, "mill_planar", "PLANAR_MILL", st1.OperationName, "D12",
+                st1, default, log, skipGenerate: false, boundaryTags: boundaryTags, floorTag: bottomFace, topTag: topFace);
+            if (!ok1)
+            {
+                log("  [失败] 附加刀路平面铣创建失败: " + OpCreate.LastFailure);
+                allOk = false;
+            }
+            else
+            {
+                var op1 = setup.CAMOperationCollection.ToArray().OfType<CamOperation>()
+                    .First(x => x.Name.StartsWith(st1.OperationName, StringComparison.OrdinalIgnoreCase));
+
+                // 读回 AdditionalPasses
+                int ap = -1;
+                object? b = setup.CAMOperationCollection.CreatePlanarMillingBuilder(op1);
+                try
+                {
+                    if (b is PlanarMillingBuilder pmb) ap = pmb.AdditionalPasses;
+                }
+                catch (Exception ex) { log("  [警告] 读 AdditionalPasses 失败: " + ex.Message); }
+                finally { try { b?.GetType().GetMethod("Destroy", Type.EmptyTypes)?.Invoke(b, null); } catch { } }
+
+                var chains1 = SplitCutChains(ReadMotions(op1, log), poly);
+                double len1 = 0; try { len1 = op1.GetToolpathLength(); } catch { }
+                var offs1 = chains1.Select(c => c.offset).OrderBy(v => v).ToList();
+                log($"  附加刀路 2 道：AdditionalPasses 读回={ap} 切削链数={chains1.Count} 刀轨长度={F(len1)}");
+                for (int i = 0; i < chains1.Count; i++)
+                    log($"    链{i + 1}: 运动={chains1[i].motions} 切削={chains1[i].cuts} 径向偏移={F(chains1[i].offset)}mm 链长={F(chains1[i].len)}mm");
+
+                bool okAp = ap == 2;
+                bool okN = chains1.Count == 3;
+                bool okStep = true;
+                for (int i = 1; i < offs1.Count; i++)
+                {
+                    double diff = offs1[i] - offs1[i - 1];
+                    if (Math.Abs(diff - 10.0) > 0.3) okStep = false;
+                }
+                log($"  AdditionalPasses=2 {Mark(okAp)}；切削链数=3 {Mark(okN)}；相邻链间距≈10mm {Mark(okStep)}");
+                allOk &= okAp && okN && okStep;
+            }
+
+            // ================= B 全功能加工 =================
+            log("=== B 全功能加工：径向分层（TRT_RADIAL_* → 引擎展开多道）===");
+            if (!TryFindEdgeFaceTags(part, out Tag edgeTag, out Tag _faceTag))
+            {
+                log("  [失败] 未找到可用的边 Tag，无法探针");
+                allOk = false;
+            }
+            else
+            {
+                Edge? edgeObj = null;
+                foreach (TaggedObject bo in part.Bodies.ToArray())
+                {
+                    if (bo is not Body bd) continue;
+                    foreach (Edge e in bd.GetEdges())
+                        if (Convert.ToInt32(e.Tag) == Convert.ToInt32(edgeTag)) { edgeObj = e; break; }
+                    if (edgeObj != null) break;
+                }
+                List<(double x, double y)> polyEdge = edgeObj != null
+                    ? SampleEdgesPolyline(new List<Edge> { edgeObj })
+                    : new List<(double, double)>();
+
+                var stu = Base("TRT_RP_USER", "全功能加工");
+                stu.CutPattern = "轮廓";
+                stu.ToolSide = "开";
+                stu.RadialPassCount = 2;
+                stu.RadialStep = 10m;
+                stu.RadialDirection = "左";
+                bool oku = OpCreate.OnPart(s, part, "TRT", "FULL-FEATURED_MACHINING", stu.OperationName, "D12",
+                    stu, default, log, skipGenerate: false, trajectoryTags: new[] { edgeTag });
+                if (!oku)
+                {
+                    log("  [失败] 全功能加工创建失败: " + OpCreate.LastFailure);
+                    allOk = false;
+                }
+                else
+                {
+                    var opu = setup.CAMOperationCollection.ToArray().OfType<CamOperation>()
+                        .First(x => x.Name.StartsWith(stu.OperationName, StringComparison.OrdinalIgnoreCase));
+
+                    int rp = -1; double rs = double.NaN; string rd = "";
+                    try { rp = opu.GetIntegerAttribute("TRT_RADIAL_PASSES"); } catch { }
+                    try { rs = opu.GetRealAttribute("TRT_RADIAL_STEP"); } catch { }
+                    try { rd = opu.GetStringAttribute("TRT_RADIAL_DIR") ?? ""; } catch { }
+
+                    var chainsU = SplitCutChains(ReadMotions(opu, log), polyEdge);
+                    double lenU = 0; try { lenU = opu.GetToolpathLength(); } catch { }
+                    var offsU = chainsU.Select(c => c.offset).OrderBy(v => v).ToList();
+                    log($"  属性读回：TRT_RADIAL_PASSES={rp} TRT_RADIAL_STEP={F(rs)} TRT_RADIAL_DIR={rd}");
+                    log($"  切削链数={chainsU.Count} 刀轨长度={F(lenU)}");
+                    for (int i = 0; i < chainsU.Count; i++)
+                        log($"    链{i + 1}: 运动={chainsU[i].motions} 切削={chainsU[i].cuts} 径向偏移={F(chainsU[i].offset)}mm 链长={F(chainsU[i].len)}mm");
+
+                    bool okP = rp == 2;
+                    bool okS = Math.Abs(rs - 10.0) < 1e-6;
+                    bool okD = rd == "左";
+                    bool okN = chainsU.Count == 3;
+                    bool okStep = true;
+                    for (int i = 1; i < offsU.Count; i++)
+                    {
+                        double diff = offsU[i] - offsU[i - 1];
+                        if (Math.Abs(diff - 10.0) > 0.3) okStep = false;
+                    }
+                    log($"  属性 PASSES=2 {Mark(okP)} STEP=10 {Mark(okS)} DIR=左 {Mark(okD)}；切削链数=3 {Mark(okN)}；相邻链间距≈10mm {Mark(okStep)}");
+                    allOk &= okP && okS && okD && okN && okStep;
+                }
+            }
+
+            log("RESULT: " + (allOk ? "PASS" : "FAIL"));
+            s.Parts.SaveAll(out _, out _);
+            s.Parts.CloseAll(BasePart.CloseModified.CloseModified, null);
+        }
+        catch (Exception ex)
+        {
+            Exception actual = ex.InnerException ?? ex;
+            log("[异常] " + actual.GetType().Name + ": " + actual.Message);
+            log("RESULT: FAIL");
+        }
+        finally
+        {
+            if (!string.IsNullOrEmpty(reportPath))
+            {
+                try { File.WriteAllText(reportPath!, string.Join(Environment.NewLine, report), new UTF8Encoding(false)); } catch { }
+            }
+        }
     }
 
     private static string Mark(bool ok) => ok ? "OK" : "FAIL";

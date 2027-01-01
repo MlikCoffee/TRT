@@ -432,6 +432,19 @@ namespace TrtUdopTest
             else if (!string.IsNullOrWhiteSpace(toolSideRaw))
                 LogBoth(logPath, tag + " 刀具侧=开（刀具中心压线，无偏置）");
 
+            // 径向分层（附加刀路）：TRT_RADIAL_PASSES / TRT_RADIAL_STEP / TRT_RADIAL_DIR
+            // 缺省 = 0 道附加刀路 → 行为与之前完全一致（v1/v1.5/v3 基线不变）。
+            int radialPasses = GetInt(op, "TRT_RADIAL_PASSES", 0);
+            double radialStep = GetReal(op, "TRT_RADIAL_STEP", 0.0);
+            string radialDirRaw = GetString(op, "TRT_RADIAL_DIR", "左").Trim();
+            bool radialToLeft = !radialDirRaw.Equals("右", StringComparison.Ordinal)
+                                && !radialDirRaw.Equals("Right", StringComparison.OrdinalIgnoreCase);
+            if (radialPasses > 0)
+                LogBoth(logPath, tag + " 径向分层：附加刀路 " + radialPasses + " 道，步距 " + F(radialStep)
+                    + " mm，方向 " + (radialToLeft ? "左" : "右") + "（相对基准轨迹等距偏置）。");
+            else if (!string.IsNullOrWhiteSpace(radialDirRaw))
+                LogBoth(logPath, tag + " 径向分层：附加刀路 0 道（不启用）。");
+
             int count = GetInt(op, "TRT_TRAJ_COUNT", 0);
             if (count <= 0)
             {
@@ -543,7 +556,14 @@ namespace TrtUdopTest
                     HelixPitch = helixPitch,
                     RampAngleDeg = rampAngle,
                     ArcRadius = arcRadius,
-                    LeadInLength = leadInLength
+                    LeadInLength = leadInLength,
+                    // 径向分层（附加刀路）：只对 CurveTrace 生效；道次数 0 = 不启用
+                    Radial = new RadialSpec
+                    {
+                        PassCount = radialPasses,
+                        Step = radialStep,
+                        ToLeft = radialToLeft
+                    }
                 };
                 if (planVersion == 3)
                 {

@@ -684,6 +684,12 @@ internal static class OpCreate
             op.SetAttribute("TRT_Z_TERM", zTerm);
             op.SetAttribute("TRT_PATTERN", pattern);
             op.SetAttribute("TRT_STEPOVER_TYPE", stepType);
+            // 径向分层（附加刀路）：只对「轮廓」生效；其它切削模式一律 0 道（防止残留值进生成）。
+            int radialPasses = (pattern == "轮廓") ? Math.Max(0, st.RadialPassCount) : 0;
+            string radialDir = st.RadialDirection == "右" ? "右" : "左";
+            op.SetAttribute("TRT_RADIAL_PASSES", radialPasses);
+            op.SetAttribute("TRT_RADIAL_STEP", (double)st.RadialStep);
+            op.SetAttribute("TRT_RADIAL_DIR", radialDir);
             op.SetAttribute("TRT_CLOSED_ENTRY", closedEntry);
             op.SetAttribute("TRT_OPEN_ENTRY", openEntry);
             // v1.5 旧进退刀参数与进给（全部 Real/double；进给 0 = 沿用 NX 工序进给；v2 兼容，继续写）
@@ -2091,6 +2097,26 @@ internal static class OpCreate
             log($"  [警告] 步距设置未生效（{st.StepoverType}）");
         }
 
+        // 径向分层 / 附加刀路（平面铣，轮廓模式）：
+        //   NX 2606 实测（Test\Radial_test\radialtest_result.txt）：
+        //     PlanarMillingBuilder.AdditionalPasses = N  → 轮廓链从 1 条变 N+1 条，径向间距 = 步距(BndStepover)；
+        //     MultiplePasses（侧向道次）和 BndStepover.AdditionalPasses 对轮廓无效（实测无变化）。
+        //   必须在步距之后写（避免步距写入把该字段重置），且在父 builder Commit 之前。
+        if (st.CutPattern == "轮廓" && st.RadialPassCount > 0)
+        {
+            if (builder is NXOpen.CAM.PlanarMillingBuilder pmb)
+            {
+                bool ok = SetIntProp(pmb, "AdditionalPasses", st.RadialPassCount);
+                log(ok
+                    ? $"  附加刀路（径向分层）: {st.RadialPassCount} 道（径向间距 = 步距 {st.Stepover} {st.StepoverType}）"
+                    : "  [警告] 附加刀路（径向分层）未写入");
+            }
+            else
+            {
+                log("  [警告] 当前工序不是平面铣，忽略附加刀路（径向分层）设置");
+            }
+        }
+
         // 平面铣 / 型腔铣 / 等高轮廓铣：同一套 ToolpathSettings 非切削参数写入原生 builder。
         // 必须在父 builder Commit() 之前；全功能加工走上面的早退分支，不受影响。
         if (NativeNonCutting.AppliesTo(builder))
@@ -2139,6 +2165,20 @@ internal static class OpCreate
             log("  [警告] FeedsBuilder 设置进给/转速失败: " + ex.Message);
             return false;
         }
+    }
+
+    /// <summary>写 int 属性（写不进去就返回 false，不抛异常）。</summary>
+    private static bool SetIntProp(object obj, string propName, int value)
+    {
+        try
+        {
+            PropertyInfo? p = obj.GetType().GetProperty(propName);
+            if (p == null || !p.CanWrite) return false;
+            if (p.PropertyType != typeof(int)) return false;
+            p.SetValue(obj, value);
+            return true;
+        }
+        catch { return false; }
     }
 
     private static bool SetEnumProp(object obj, string propName, Type enumType, string enumName)

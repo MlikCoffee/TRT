@@ -56,6 +56,12 @@ namespace TrtEngineTests
                 Run("NxSameAsOpen", TestNxSameAsOpen);
                 Run("NxFinalRetractLift", TestNxFinalRetractLift);
                 Run("NxInvalidParams", TestNxInvalidParams);
+                Run("RadialZeroUnchanged", TestRadialZeroUnchanged);
+                Run("RadialOpenLine", TestRadialOpenLine);
+                Run("RadialDirectionRight", TestRadialDirectionRight);
+                Run("RadialClosedRing", TestRadialClosedRing);
+                Run("RadialInvalid", TestRadialInvalid);
+                Run("RadialNxV3", TestRadialNxV3);
             }
             finally
             {
@@ -981,6 +987,144 @@ namespace TrtEngineTests
             PlanResult r6 = new TrtPlanner().Plan(badRetract);
             AssertFalse(r6.Success, "bad retract should fail");
             AssertTrue(HasCode(r6, "TRT-E-ENTRY-001"), "bad retract code");
+        }
+
+        // ------------------------------------------------------------------
+        // 径向分层（附加刀路）
+        // ------------------------------------------------------------------
+
+        /// <summary>PassCount=0 时行为与之前完全一致（回归保护）。</summary>
+        private static void TestRadialZeroUnchanged()
+        {
+            PlanRequest request = BaseRequest(
+                Curve("c0", P(105, 105), P(105, -5)),
+                Curve("c1", P(-5, 105), P(-5, -5)));
+            request.Params.Radial.PassCount = 0;
+            PlanResult r = new TrtPlanner().Plan(request);
+
+            AssertTrue(r.Success, "expected success");
+            AssertNear(375.56349186104046, r.Metrics.TotalLength, 1e-9, "baseline unchanged");
+            AssertEqual(2, r.Metrics.CurveCount, "curve count");
+            AssertEqual(0, r.Metrics.RadialPassCount, "radial pass count");
+        }
+
+        /// <summary>开放折线：2 条附加刀路，沿前进方向左侧各偏置 10 / 20 mm。</summary>
+        private static void TestRadialOpenLine()
+        {
+            PlanRequest request = BaseRequest(Curve("c0", P(105, 105), P(105, -5)));
+            request.Params.Radial.PassCount = 2;
+            request.Params.Radial.Step = 10.0;
+            request.Params.Radial.ToLeft = true;
+            PlanResult r = new TrtPlanner().Plan(request);
+
+            AssertTrue(r.Success, "expected success");
+            AssertEqual(3, r.Metrics.CurveCount, "curve count");
+            AssertEqual(2, r.Metrics.RadialPassCount, "radial pass count");
+            AssertEqual(3, r.Metrics.CutMoveCount, "cut count");
+            AssertNear(330.0, r.Metrics.CutLength, 1e-9, "cut length");
+            AssertTrue(HasCode(r, "TRT-I-RADIAL-001"), "radial info");
+
+            // 基准 X=105，左侧 = +X（方向 -Y 的左手法向）
+            var cuts = r.Motions.Where(m => m.Role == MotionRole.Cut).ToList();
+            AssertNear(105.0, cuts[0].Start.X, 1e-9, "base x");
+            AssertNear(115.0, cuts[1].Start.X, 1e-9, "pass1 x");
+            AssertNear(125.0, cuts[2].Start.X, 1e-9, "pass2 x");
+            AssertEqual("c0", cuts[0].Context.CurveId, "base curve id");
+            AssertEqual("c0#R1", cuts[1].Context.CurveId, "pass1 curve id");
+            AssertEqual("c0#R2", cuts[2].Context.CurveId, "pass2 curve id");
+        }
+
+        /// <summary>方向 = 右：偏置到 -X。</summary>
+        private static void TestRadialDirectionRight()
+        {
+            PlanRequest request = BaseRequest(Curve("c0", P(105, 105), P(105, -5)));
+            request.Params.Radial.PassCount = 1;
+            request.Params.Radial.Step = 10.0;
+            request.Params.Radial.ToLeft = false;
+            PlanResult r = new TrtPlanner().Plan(request);
+
+            AssertTrue(r.Success, "expected success");
+            var cuts = r.Motions.Where(m => m.Role == MotionRole.Cut).ToList();
+            AssertNear(105.0, cuts[0].Start.X, 1e-9, "base x");
+            AssertNear(95.0, cuts[1].Start.X, 1e-9, "pass1 x");
+        }
+
+        /// <summary>闭合环：偏置后仍是闭合环，首尾点重合。</summary>
+        private static void TestRadialClosedRing()
+        {
+            PlanRequest request = BaseRequest(Curve("sq", P(0, 0), P(10, 0), P(10, 10), P(0, 10), P(0, 0)));
+            request.Params.Radial.PassCount = 1;
+            request.Params.Radial.Step = 2.0;
+            request.Params.Radial.ToLeft = true;
+            PlanResult r = new TrtPlanner().Plan(request);
+
+            AssertTrue(r.Success, "expected success");
+            AssertEqual(2, r.Metrics.CurveCount, "curve count");
+
+            var cuts = r.Motions.Where(m => m.Role == MotionRole.Cut).ToList();
+            // 正方形逆时针：左手法向指向环外 → X/Y 各 +2
+            AssertNear(2.0, cuts[4].Start.X, 1e-9, "ring pass start x");
+            AssertNear(2.0, cuts[4].Start.Y, 1e-9, "ring pass start y");
+            // 环上最后一点回到起点（首尾重合）
+            AssertNear(cuts[4].Start.X, cuts[7].End.X, 1e-9, "ring closed x");
+            AssertNear(cuts[4].Start.Y, cuts[7].End.Y, 1e-9, "ring closed y");
+        }
+
+        /// <summary>步距非法 / 道次数非法 / 非轮廓模式 → 明确报错。</summary>
+        private static void TestRadialInvalid()
+        {
+            PlanRequest badStep = BaseRequest(Curve("c0", P(0, 0), P(10, 0)));
+            badStep.Params.Radial.PassCount = 1;
+            badStep.Params.Radial.Step = 0.0;
+            PlanResult r1 = new TrtPlanner().Plan(badStep);
+            AssertFalse(r1.Success, "zero step should fail");
+            AssertTrue(HasCode(r1, "TRT-E-RADIAL-003"), "bad step code: " + DiagText(r1));
+
+            PlanRequest negStep = BaseRequest(Curve("c0", P(0, 0), P(10, 0)));
+            negStep.Params.Radial.PassCount = 1;
+            negStep.Params.Radial.Step = -5.0;
+            PlanResult r2 = new TrtPlanner().Plan(negStep);
+            AssertFalse(r2.Success, "negative step should fail");
+            AssertTrue(HasCode(r2, "TRT-E-RADIAL-003"), "negative step code: " + DiagText(r2));
+
+            PlanRequest negCount = BaseRequest(Curve("c0", P(0, 0), P(10, 0)));
+            negCount.Params.Radial.PassCount = -1;
+            PlanResult r3 = new TrtPlanner().Plan(negCount);
+            AssertFalse(r3.Success, "negative count should fail");
+            AssertTrue(HasCode(r3, "TRT-E-RADIAL-001"), "negative count code: " + DiagText(r3));
+
+            PlanRequest tooMany = BaseRequest(Curve("c0", P(0, 0), P(10, 0)));
+            tooMany.Params.Radial.PassCount = 999;
+            PlanResult r4 = new TrtPlanner().Plan(tooMany);
+            AssertFalse(r4.Success, "too many should fail");
+            AssertTrue(HasCode(r4, "TRT-E-RADIAL-002"), "too many code: " + DiagText(r4));
+
+            PlanRequest wrongPattern = BaseRequest(Curve("c0", P(0, 0), P(10, 0)));
+            wrongPattern.Params.Pattern = PatternKind.Raster;
+            wrongPattern.Params.Radial.PassCount = 1;
+            wrongPattern.Params.Radial.Step = 5.0;
+            PlanResult r5 = new TrtPlanner().Plan(wrongPattern);
+            AssertFalse(r5.Success, "raster + radial should fail");
+            AssertTrue(HasCode(r5, "TRT-E-RADIAL-004"), "wrong pattern code: " + DiagText(r5));
+        }
+
+        /// <summary>v3（SchemaVersion=3）：每条附加道次同样有进刀/退刀/安全高度，运动连续。</summary>
+        private static void TestRadialNxV3()
+        {
+            PlanRequest request = NxRequest(SquareCurve());
+            request.Params.Radial.PassCount = 2;
+            request.Params.Radial.Step = 3.0;
+            request.Params.Radial.ToLeft = true;
+            PlanResult r = new TrtPlanner().Plan(request);
+
+            AssertTrue(r.Success, "expected success: " + DiagText(r));
+            AssertEqual(3, r.Metrics.CurveCount, "curve count");
+            AssertEqual(2, r.Metrics.RadialPassCount, "radial pass count");
+            AssertContinuity(r);
+            // 三条道次各自有进刀运动
+            var engages = r.Motions.Where(m => m.Role == MotionRole.Entry || m.Role == MotionRole.Plunge).ToList();
+            AssertTrue(engages.Count >= 3, "each pass needs an entry: " + engages.Count);
+            AssertTrue(HasCode(r, "TRT-I-RADIAL-001"), "radial info");
         }
 
         // ------------------------------------------------------------------

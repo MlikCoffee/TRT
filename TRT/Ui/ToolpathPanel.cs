@@ -28,6 +28,14 @@ public sealed class ToolpathSettings
     /// <summary>步距模式（恒定 / 刀具百分比 / 残余高度）</summary>
     public string StepoverType = "恒定";
 
+    // ---- 径向分层（附加刀路）----
+    /// <summary>附加刀路数（径向分层的道次数）；0 = 不启用。仅「平面铣 / 全功能加工」+「轮廓」模式生效。</summary>
+    public int RadialPassCount = 0;
+    /// <summary>径向步距（mm）。全功能加工用这个；平面铣的径向间距取「刀轨设置」里的步距（NX 原生语义）。</summary>
+    public decimal RadialStep = 10m;
+    /// <summary>径向偏置方向：左 / 右（沿轨迹前进方向）。全功能加工用。</summary>
+    public string RadialDirection = "左";
+
     /// <summary>切削深度模式（恒定 / 最优化 / 仅底面）</summary>
     public string CutDepthType = "恒定";
 

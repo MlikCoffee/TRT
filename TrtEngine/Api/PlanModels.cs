@@ -197,6 +197,28 @@ namespace TrtEngine
 
         /// <summary>v3（SchemaVersion=3）NX 风格退刀参数；v1/v2 不使用。</summary>
         public RetractSpec Retract { get; set; } = new RetractSpec();
+
+        /// <summary>
+        /// 径向分层（附加刀路）：在基准轨迹旁等距复制平行轨迹。
+        /// 只对 CurveTrace 生效；PassCount=0 表示不启用（默认，行为与之前完全一致）。
+        /// </summary>
+        public RadialSpec Radial { get; set; } = new RadialSpec();
+    }
+
+    /// <summary>
+    /// 径向分层（附加刀路）参数。
+    /// 基准道次 = 原轨迹；第 i 条附加道次 = 原轨迹沿 <see cref="ToLeft"/> 方向偏置 i × <see cref="Step"/>。
+    /// </summary>
+    public sealed class RadialSpec
+    {
+        /// <summary>附加刀路数（0 = 不启用）。</summary>
+        public int PassCount { get; set; }
+
+        /// <summary>径向步距（mm，必须 &gt; 0）。</summary>
+        public double Step { get; set; }
+
+        /// <summary>偏置方向：true = 沿前进方向左侧；false = 右侧。</summary>
+        public bool ToLeft { get; set; } = true;
     }
 
     /// <summary>v3 NX 风格进刀参数（默认值参考 NX 型腔铣截图）。</summary>
@@ -283,6 +305,8 @@ namespace TrtEngine
         public double TotalLength { get; set; }
         public int LayerCount { get; set; }
         public int CurveCount { get; set; }
+        /// <summary>径向分层的附加刀路数（0 = 未启用）。</summary>
+        public int RadialPassCount { get; set; }
         public int CutMoveCount { get; set; }
         public int LinkMoveCount { get; set; }
         public int RapidMoveCount { get; set; }

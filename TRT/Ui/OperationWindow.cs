@@ -82,6 +82,11 @@ public sealed class OperationWindow : Form
     private NXOpen.Tag _floorTag;
     private NXOpen.Tag _topTag;
     private ComboBox _cmbToolSide = null!;
+    // 径向分层（附加刀路）：只有「平面铣 / 全功能加工」+「轮廓」模式才有
+    private Panel _radialGroup = null!;
+    private TextBox _txtRadialPasses = null!, _txtRadialStep = null!;
+    private ComboBox _cmbRadialDir = null!;
+    private Label _lblRadialStep = null!, _lblRadialDir = null!, _lblRadialTip = null!;
     private string _trajectoryText = "";
     private NXOpen.Tag[] _trajectoryTags = Array.Empty<NXOpen.Tag>();
 
@@ -320,6 +325,9 @@ public sealed class OperationWindow : Form
             UpdatePatternOptions();
             RebuildGeometryPage();
             UpdateCutLevelPage();
+            // 换工序类型 → 径向附加刀路清零（不同类型的径向含义不同，避免残留值进生成）
+            if (_txtRadialPasses != null) _txtRadialPasses.Text = "0";
+            UpdateRadialPanel();
         };
         g1.Controls.Add(RowLabel("工序名称", 12, t1));
         g1.Controls.Add(RowLabel("工序类型", 12, t1 + 38));
@@ -362,10 +370,81 @@ public sealed class OperationWindow : Form
         g2.Controls.Add(_lblStep);
         g2.Controls.Add(_txtStep);
 
+        // 径向分层（附加刀路）：放在「刀轨设置」组下面。
+        // 平面铣：附加刀路数 = 轮廓外再切几圈，径向间距用「刀轨设置」里的步距（NX 原生语义）。
+        // 全功能加工：附加刀路相对基准轨迹等距偏置，步距/方向自己定。
+        var g3 = Group("径向分层（附加刀路）", 0, 366, 760, 168, out int t3);
+        _radialGroup = g3;
+        int ry = t3;
+        _txtRadialPasses = MakeText(430, ry, 300, "0");
+        g3.Controls.Add(RowLabel("附加刀路数", 12, ry));
+        g3.Controls.Add(_txtRadialPasses);
+        ry += 42;
+
+        _txtRadialStep = MakeText(430, ry, 300, "10");
+        _lblRadialStep = RowLabel("径向步距 mm", 12, ry);
+        g3.Controls.Add(_lblRadialStep);
+        g3.Controls.Add(_txtRadialStep);
+        ry += 42;
+
+        _cmbRadialDir = new ComboBox { Location = new Point(430, ry + 2), Size = new Size(300, 28), DropDownStyle = ComboBoxStyle.DropDownList };
+        _cmbRadialDir.Items.AddRange(new object[] { "左", "右" });
+        _cmbRadialDir.SelectedIndex = 0;
+        _lblRadialDir = RowLabel("径向方向", 12, ry);
+        g3.Controls.Add(_lblRadialDir);
+        g3.Controls.Add(_cmbRadialDir);
+        ry += 42;
+
+        _lblRadialTip = new Label { AutoSize = true, Location = new Point(12, ry), ForeColor = Theme.TextMuted };
+        g3.Controls.Add(_lblRadialTip);
+
+        // 切削模式变了 → 径向分层组跟着显隐（只有「轮廓」有径向附加刀路）
+        _cmbPattern.SelectedIndexChanged += (_, _) => UpdateRadialPanel();
+
         UpdatePatternOptions();
+        UpdateRadialPanel();
         page.Controls.Add(g1);
         page.Controls.Add(g2);
+        page.Controls.Add(g3);
         return page;
+    }
+
+    /// <summary>径向分层是否适用：只有「平面铣 / 全功能加工」+「轮廓」模式。</summary>
+    private bool RadialApplicable()
+    {
+        string opType = SelectedOperationType;
+        if (opType != "平面铣" && opType != "全功能加工") return false;
+        string pattern = _cmbPattern?.SelectedItem?.ToString() ?? "";
+        return pattern == "轮廓";
+    }
+
+    /// <summary>
+    /// 径向分层组的显隐与文案。
+    ///   · 平面铣：只填「附加刀路数」；径向间距 = 刀轨设置里的步距（NX 平面铣原生语义）。
+    ///   · 全功能加工：附加刀路数 + 径向步距 + 径向方向（相对基准轨迹等距偏置）。
+    /// </summary>
+    private void UpdateRadialPanel()
+    {
+        if (_radialGroup == null) return;
+
+        bool show = RadialApplicable();
+        _radialGroup.Visible = show;
+        if (!show) return;
+
+        bool isUser = SelectedOperationType == "全功能加工";
+        _lblRadialStep.Visible = isUser;
+        _txtRadialStep.Visible = isUser;
+        _lblRadialDir.Visible = isUser;
+        _cmbRadialDir.Visible = isUser;
+
+        // 提示文字紧跟可见的最后一行；组高度按可见行数收紧（平面铣只有 1 行，别留大片空白）
+        int rows = isUser ? 3 : 1;
+        _lblRadialTip.Location = new Point(12, 38 + 42 * rows + 4);
+        _radialGroup.Height = isUser ? 212 : 112;
+
+        _lblRadialTip.Text = isUser
+            ? "附加刀路在基准轨迹旁等距偏置（沿前进方向左/右），每道都有独立进退刀与安全高度。"
+            : "附加刀路 = 轮廓外再切几圈，径向间距取「刀轨设置」里的步距。";
     }
 
     /// <summary>
@@ -1747,6 +1826,12 @@ public sealed class OperationWindow : Form
             CutPattern = _cmbPattern.SelectedItem?.ToString() ?? "跟随部件",
             StepoverType = _cmbStepType.SelectedItem?.ToString() ?? "恒定",
             Stepover = ParseDecInRange(_txtStep.Text, 70m, 0.01m, 10000m),
+            // 径向分层（附加刀路）：只有「平面铣 / 全功能加工」+「轮廓」模式才生效，其它一律 0 道
+            RadialPassCount = RadialApplicable()
+                ? (int)ParseDecInRange(_txtRadialPasses?.Text ?? "0", 0m, 0m, 64m)
+                : 0,
+            RadialStep = ParseDecInRange(_txtRadialStep?.Text ?? "10", 10m, 0.01m, 10000m),
+            RadialDirection = _cmbRadialDir?.SelectedItem?.ToString() ?? "左",
             CutDepthType = _cmbDepthType.SelectedItem?.ToString() ?? "恒定",
             DepthPerCut = ParseDecInRange(_txtDepth.Text, 1m, 0.01m, 1000m),
             MinDepth = ParseDecInRange(_txtMinDepth.Text, 0m, 0m, 1000m),

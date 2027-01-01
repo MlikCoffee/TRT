@@ -14,6 +14,8 @@ namespace TrtEngine
     {
         private const int MaxLayers = 10000;
         private const double ContinuityTolerance = 1e-6;
+        /// <summary>径向附加刀路数上限（防止一次生成爆炸数量的运动）。</summary>
+        private const int MaxRadialPasses = 64;
 
         private sealed class ValidatedCurve
         {
@@ -83,6 +85,7 @@ namespace TrtEngine
             else
             {
                 ValidatePattern(request.Params, request.SchemaVersion, diagnostics);
+                ValidateRadial(request.Params.Radial, request.Params.Pattern, diagnostics);
             }
 
             var options = request.Options ?? new PlanOptions();
@@ -136,6 +139,19 @@ namespace TrtEngine
             {
                 AddError(diagnostics, "TRT-E-GEOM-002", "没有有效轨迹曲线。");
                 return Fail(diagnostics);
+            }
+
+            // 径向分层（附加刀路）：基准道次 + N 条等距平行道次。
+            // 在这里展开，后续 v1 / v1.5 / v3 三条链路都按「多条曲线」正常走，
+            // 每条附加道次同样有进刀/退刀/安全高度。
+            RadialSpec radial = request.Params.Radial ?? new RadialSpec();
+            if (radial.PassCount > 0)
+            {
+                curves = ExpandRadial(curves, radial, diagnostics);
+                if (HasErrors(diagnostics))
+                {
+                    return Fail(diagnostics);
+                }
             }
 
             if (request.SchemaVersion == 2)
@@ -252,6 +268,7 @@ namespace TrtEngine
             metrics.TotalLength = cutLength + linkLength;
             metrics.LayerCount = layers.Count;
             metrics.CurveCount = curves.Count;
+            metrics.RadialPassCount = request.Params.Radial?.PassCount ?? 0;
             metrics.CutMoveCount = (int)cutMoveCount;
             metrics.LinkMoveCount = (int)linkMoveCount;
             metrics.MotionCount = motions.Count;
@@ -301,6 +318,103 @@ namespace TrtEngine
                 AddInfo(diagnostics, "TRT-I-ENTRY-001",
                     "v1 CurveTrace 不使用进退刀参数（ClosedEntry/OpenEntry 暂未生效）。");
             }
+        }
+
+        /// <summary>径向分层（附加刀路）参数校验。</summary>
+        private static void ValidateRadial(RadialSpec radial, PatternKind pattern, List<PlanDiagnostic> diagnostics)
+        {
+            if (radial == null) return;
+
+            if (radial.PassCount < 0)
+            {
+                AddError(diagnostics, "TRT-E-RADIAL-001",
+                    string.Format(CultureInfo.InvariantCulture,
+                        "径向附加刀路数必须 >= 0，实际为 {0}。", radial.PassCount));
+                return;
+            }
+
+            if (radial.PassCount > MaxRadialPasses)
+            {
+                AddError(diagnostics, "TRT-E-RADIAL-002",
+                    string.Format(CultureInfo.InvariantCulture,
+                        "径向附加刀路数 {0} 超过上限 {1}。", radial.PassCount, MaxRadialPasses));
+                return;
+            }
+
+            if (radial.PassCount == 0) return;
+
+            if (!GeometryMath.IsFinite(radial.Step) || radial.Step <= 0.0)
+            {
+                AddError(diagnostics, "TRT-E-RADIAL-003",
+                    string.Format(CultureInfo.InvariantCulture,
+                        "径向步距必须为大于 0 的有限值，实际为 {0}。", radial.Step));
+                return;
+            }
+
+            if (pattern != PatternKind.CurveTrace)
+            {
+                AddError(diagnostics, "TRT-E-RADIAL-004",
+                    string.Format(CultureInfo.InvariantCulture,
+                        "径向分层目前只支持 Pattern=CurveTrace（轮廓），实际为 {0}。", pattern));
+            }
+        }
+
+        /// <summary>
+        /// 把每条曲线展开成「基准道次 + N 条径向附加道次」。
+        /// 第 i 条附加道次 = 原轨迹沿指定方向偏置 i × 步距。
+        /// </summary>
+        private static List<ValidatedCurve> ExpandRadial(List<ValidatedCurve> curves, RadialSpec radial,
+            List<PlanDiagnostic> diagnostics)
+        {
+            var result = new List<ValidatedCurve>(curves.Count * (radial.PassCount + 1));
+            double maxOffset = radial.Step * radial.PassCount;
+
+            foreach (ValidatedCurve curve in curves)
+            {
+                result.Add(curve);
+
+                // 轮廓自身尺度：用来判断偏移量是否过大（可能自交）
+                double size = 0.0;
+                if (curve.Points.Count >= 2)
+                {
+                    double minX = double.MaxValue, maxX = double.MinValue, minY = double.MaxValue, maxY = double.MinValue;
+                    for (int i = 0; i < curve.Points.Count; i++)
+                    {
+                        if (curve.Points[i].X < minX) minX = curve.Points[i].X;
+                        if (curve.Points[i].X > maxX) maxX = curve.Points[i].X;
+                        if (curve.Points[i].Y < minY) minY = curve.Points[i].Y;
+                        if (curve.Points[i].Y > maxY) maxY = curve.Points[i].Y;
+                    }
+                    size = Math.Sqrt((maxX - minX) * (maxX - minX) + (maxY - minY) * (maxY - minY));
+                }
+
+                for (int i = 1; i <= radial.PassCount; i++)
+                {
+                    double distance = radial.ToLeft ? radial.Step * i : -radial.Step * i;
+                    List<Point2> pts = RadialOffset.Offset(curve.Points, curve.Closed, distance);
+                    result.Add(new ValidatedCurve
+                    {
+                        Id = curve.Id + "#R" + i.ToString(CultureInfo.InvariantCulture),
+                        Points = pts,
+                        Closed = curve.Closed
+                    });
+                }
+
+                if (size > 0.0 && maxOffset > size * 0.5)
+                {
+                    AddWarning(diagnostics, "TRT-W-RADIAL-001",
+                        string.Format(CultureInfo.InvariantCulture,
+                            "轨迹 {0} 的径向偏移量 {1} mm 超过自身尺寸的一半（{2} mm），附加刀路可能出现自交。",
+                            curve.Id, Math.Round(maxOffset, 3), Math.Round(size, 3)), null, curve.Id);
+                }
+            }
+
+            AddInfo(diagnostics, "TRT-I-RADIAL-001",
+                string.Format(CultureInfo.InvariantCulture,
+                    "径向分层：{0} 条附加刀路，步距 {1} mm，方向 {2}；道次总数 {3}。",
+                    radial.PassCount, Math.Round(radial.Step, 3), radial.ToLeft ? "左" : "右", result.Count));
+
+            return result;
         }
 
         private static List<double> ResolveLayers(LayerSpec spec, List<PlanDiagnostic> diagnostics)
@@ -684,6 +798,7 @@ namespace TrtEngine
             metrics.TotalLength = totalLength;
             metrics.LayerCount = layers.Count;
             metrics.CurveCount = curves.Count;
+            metrics.RadialPassCount = request.Params.Radial?.PassCount ?? 0;
             metrics.CutMoveCount = cutMoves;
             metrics.LinkMoveCount = linkMoves;
             metrics.RapidMoveCount = rapidMoves;
@@ -1001,6 +1116,7 @@ namespace TrtEngine
             metrics.TotalLength = totalLength;
             metrics.LayerCount = layers.Count;
             metrics.CurveCount = curves.Count;
+            metrics.RadialPassCount = request.Params.Radial?.PassCount ?? 0;
             metrics.CutMoveCount = cutMoves;
             metrics.LinkMoveCount = linkMoves;
             metrics.RapidMoveCount = rapidMoves;
