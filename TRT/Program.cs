@@ -360,6 +360,14 @@ class Program
             return;
         }
 
+        // 增量 Z 终止 + 上下分层探针（--probe-zterm <副本.prt>）
+        if (args.Length >= 2 && args[0].Equals("--probe-zterm", StringComparison.OrdinalIgnoreCase))
+        {
+            try { NativeNcTest.ProbeZTerm(args[1]); }
+            catch (Exception ex) { Console.WriteLine(">>> 异常: " + ex.GetType().Name + " " + ex.Message); }
+            return;
+        }
+
         // 修改已有原生工序非切削参数探针（--probe-edit-existing <副本.prt>）
         if (args.Length >= 2 && args[0].Equals("--probe-edit-existing", StringComparison.OrdinalIgnoreCase))
         {

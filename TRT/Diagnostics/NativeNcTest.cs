@@ -846,12 +846,10 @@ internal static class NativeNcTest
                 BoundarySet bs = pb.PartBoundary.BoundaryList.FindItem(0);
                 double? topZ = bs?.Plane != null ? PlaneZ(bs.Plane) : null;
                 log($"  读回: FloorPlane Z={F(floorZ ?? double.NaN)}；边界集 PlaneType={bs?.PlaneType}，Plane Z={F(topZ ?? double.NaN)}");
-                // 以“Plane 非空且 Z 与底面不同”为主判据（NX 2606 提交后 PlaneType 读回可能被规范化为 Automatic，
-                // 但 Plane 保留且顶层确实生效——实测刀轨分层 3 层）；PlaneType=UserDefined 作为参考。
-                bool planeOk = bs != null && floorZ.HasValue && topZ.HasValue
-                    && Math.Abs(floorZ.Value - topZ.Value) > 1e-6;
-                log($"  顶/底面不重合（顶面 Plane 已指定）: {Mark(planeOk)}（PlaneType={bs?.PlaneType}，仅参考）");
-                allOk &= planeOk;
+                // 判据以“实际刀轨层数”为主：NX 2606 提交后会把边界集的 Plane 规范化（PlaneType 可能变 Automatic、
+                // Plane 的 Z 也可能读回底面 Z），读回值不可靠——实测同一环境有时读回 100、有时读回 0，
+                // 但两种情况下生成刀轨都是多层。Plane 读回只作参考记录。
+                log($"  （参考）顶/底面读回 PlaneType={bs?.PlaneType}，Plane Z={F(topZ ?? double.NaN)} vs 底面 Z={F(floorZ ?? double.NaN)}");
             }
             catch (Exception ex)
             {
@@ -868,6 +866,52 @@ internal static class NativeNcTest
             bool multiOk = layers > 1;
             log($"  刀轨 Z 层数={layers}（>1 才算能分层）{Mark(multiOk)}");
             allOk &= multiOk;
+
+            // ---------- ③ 保存 → 关闭 → 重开 → 再生成：层数是否仍然 >1 ----------
+            log("=== ③ 保存/关闭/重开 → 再生成（层数是否仍 >1）===");
+            s.Parts.SaveAll(out _, out _);
+            s.Parts.CloseAll(BasePart.CloseModified.CloseModified, null);
+            Part reopened = (Part)s.Parts.OpenBaseDisplay(partPath, out _);
+            s.Parts.SetWork(reopened);
+            CAMSetup? setup2 = reopened.CAMSetup;
+            CamOperation? op2 = setup2?.CAMOperationCollection.ToArray().OfType<CamOperation>()
+                .FirstOrDefault(x => x.Name.StartsWith("TRT_LAYER_TEST", StringComparison.OrdinalIgnoreCase));
+            if (op2 == null)
+            {
+                log("  [失败] 重开后找不到 TRT_LAYER_TEST 工序");
+                allOk = false;
+            }
+            else
+            {
+                object? b2 = setup2!.CAMOperationCollection.CreatePlanarMillingBuilder(op2);
+                try
+                {
+                    var pb2 = (PlanarMillingBuilder)b2;
+                    double? floorZ2 = pb2.Geometry.FloorPlane != null ? PlaneZ(pb2.Geometry.FloorPlane) : null;
+                    BoundarySet bs2 = pb2.PartBoundary.BoundaryList.FindItem(0);
+                    double? topZ2 = bs2?.Plane != null ? PlaneZ(bs2.Plane) : null;
+                    log($"  重开读回: FloorPlane Z={F(floorZ2 ?? double.NaN)}；边界集 PlaneType={bs2?.PlaneType}，Plane Z={F(topZ2 ?? double.NaN)}");
+                }
+                catch (Exception ex)
+                {
+                    Exception actual = ex.InnerException ?? ex;
+                    log("  [警告] 重开读回平面异常: " + actual.GetType().Name + ": " + actual.Message);
+                }
+                finally
+                {
+                    try { b2?.GetType().GetMethod("Destroy", Type.EmptyTypes)?.Invoke(b2, null); } catch { }
+                }
+                try { setup2.GenerateToolPath(new NXOpen.CAM.CAMObject[] { op2 }); }
+                catch (Exception ex)
+                {
+                    Exception actual = ex.InnerException ?? ex;
+                    log("  [警告] 重开后再生成失败: " + actual.GetType().Name + ": " + actual.Message);
+                }
+                int layers2 = CountPathLayers(op2, log);
+                bool multiOk2 = layers2 > 1;
+                log($"  重开后刀轨 Z 层数={layers2}（>1 才算分层仍生效）{Mark(multiOk2)}");
+                allOk &= multiOk2;
+            }
 
             log("RESULT: " + (allOk ? "PASS" : "FAIL"));
             s.Parts.SaveAll(out _, out _);
@@ -889,6 +933,166 @@ internal static class NativeNcTest
             return new Point3d(pt.X, pt.Y, pt.Z).Z;
         }
         catch { return null; }
+    }
+
+    /// <summary>
+    /// 增量 Z 终止 + 上下分层探针（--probe-zterm &lt;副本.prt&gt;）：
+    /// 全功能加工增量模式写 TRT_Z_TERM → UDOP 把增量展开成绝对层（起始→终止；起始&gt;终止向下，反之向上；
+    /// 末层压到终止 Z；Z 保留 3 位小数）。
+    /// 校验：① 属性读回；② UDOP 日志出现展开后的层列表；③ 生成后刀轨里出现全部期望层 Z。
+    /// </summary>
+    public static void ProbeZTerm(string? partPath)
+    {
+        var report = new List<string>();
+        Action<string> log = s => { Console.WriteLine(s); report.Add(s); };
+        string? reportPath = null;
+        try
+        {
+            if (string.IsNullOrWhiteSpace(partPath)) { log("用法: TRT.exe --probe-zterm <副本.prt>"); return; }
+            partPath = partPath!.Trim('"');
+            if (string.Equals(IOPath.GetFileName(partPath), "Test1_ui.prt", StringComparison.OrdinalIgnoreCase))
+            {
+                log("[失败] 请使用测试副本（不要直接对 Test1_ui.prt 运行；本命令会保存/关闭部件）。");
+                return;
+            }
+            reportPath = IOPath.Combine(IOPath.GetDirectoryName(partPath) ?? ".", "ztermtest_result.txt");
+            NxRemoting.Connect(NxRemoting.DefaultPort, log);
+            Session s = NxRemoting.Session!;
+            Part part = OpenOrGet(s, partPath);
+            s.Parts.SetWork(part);
+            CAMSetup? setup = part.CAMSetup;
+            if (setup == null) { log("[失败] 不是加工部件"); log("RESULT: FAIL"); return; }
+            if (!TryFindEdgeFaceTags(part, out Tag edgeTag, out _))
+            { log("[失败] 没找到可用边"); log("RESULT: FAIL"); return; }
+
+            string udopDir = IOPath.GetDirectoryName(Environment.GetEnvironmentVariable("TRT_UDOP") ?? "");
+            string udopLog = IOPath.Combine(string.IsNullOrEmpty(udopDir) ? "." : udopDir, "TRT_UdopTest.log");
+
+            bool allOk = true;
+            var cases = new (string name, decimal z0, string zTerm, decimal step, double[] expect)[]
+            {
+                ("向下", 10m, "0", 3m, new[] { 10.0, 6.667, 3.334, 0.0 }),
+                ("向上", 0m, "10", 3m, new[] { 0.0, 3.333, 6.666, 10.0 }),
+            };
+            foreach (var c in cases)
+            {
+                log($"=== 增量 Z 终止（{c.name}）：起始={F((double)c.z0)} 终止={c.zTerm} 每层深度={F((double)c.step)} ===");
+                long logBefore = File.Exists(udopLog) ? new FileInfo(udopLog).Length : 0;
+
+                var st = Base("TRT_ZTERM_" + c.name, "全功能加工");
+                st.ZMode = "增量";
+                st.Z0 = c.z0;
+                st.ZTerm = c.zTerm;
+                st.ZStep = c.step;
+                st.ZCount = 1;
+                st.CutPattern = "轮廓";
+                bool ok = OpCreate.OnPart(s, part, "TRT", "FULL-FEATURED_MACHINING", st.OperationName, "D12",
+                    st, default, log, skipGenerate: false, trajectoryTags: new[] { edgeTag, edgeTag });
+                if (!ok) { log($"  [失败] 创建工序失败: {OpCreate.LastFailure}"); allOk = false; continue; }
+                CamOperation op = setup.CAMOperationCollection.ToArray().OfType<CamOperation>()
+                    .First(x => x.Name.StartsWith(st.OperationName, StringComparison.OrdinalIgnoreCase));
+
+                string zMode = "", zTerm = "";
+                double z0 = double.NaN, zStep = double.NaN;
+                try { zMode = op.GetStringAttribute("TRT_Z_MODE") ?? ""; } catch { }
+                try { z0 = op.GetRealAttribute("TRT_Z0"); } catch { }
+                try { zStep = op.GetRealAttribute("TRT_ZSTEP"); } catch { }
+                try { zTerm = op.GetStringAttribute("TRT_Z_TERM") ?? ""; } catch { }
+                bool attrOk = zMode == "INC"
+                    && Math.Abs(z0 - (double)c.z0) < 1e-6
+                    && Math.Abs(zStep - (double)c.step) < 1e-6
+                    && zTerm.Trim() == c.zTerm;
+                log($"  属性读回: TRT_Z_MODE={zMode} TRT_Z0={F(z0)} TRT_Z_TERM='{zTerm}' TRT_ZSTEP={F(zStep)} {Mark(attrOk)}");
+                allOk &= attrOk;
+
+                List<double> pathZ = CollectPathZ(op, log);
+                bool missing = false;
+                foreach (double ez in c.expect)
+                {
+                    bool has = pathZ.Any(z => Math.Abs(z - ez) < 5e-4);
+                    if (!has) missing = true;
+                    log($"    层 Z {F(ez)}: {(has ? "有" : "缺")}");
+                }
+                log($"  刀轨层 Z 齐全: {Mark(!missing)}");
+                allOk &= !missing;
+
+                string tail = ReadLogTail(udopLog, logBefore);
+                string expectList = string.Join(",", c.expect.Select(z => z.ToString("0.###", CultureInfo.InvariantCulture)));
+                bool logOk = tail.Contains("增量分层(起始→终止)") && tail.Contains(expectList);
+                log($"  UDOP 日志: 「增量分层(起始→终止)」+ 层列表 [{expectList}] {Mark(logOk)}");
+                allOk &= logOk;
+            }
+
+            log("RESULT: " + (allOk ? "PASS" : "FAIL"));
+            s.Parts.SaveAll(out _, out _);
+            s.Parts.CloseAll(BasePart.CloseModified.CloseModified, null);
+        }
+        catch (Exception ex)
+        {
+            Exception actual = ex.InnerException ?? ex;
+            log("[异常] " + actual.GetType().Name + ": " + actual.Message);
+            log("RESULT: FAIL");
+        }
+        finally
+        {
+            if (!string.IsNullOrEmpty(reportPath))
+            {
+                try { File.WriteAllText(reportPath!, string.Join(Environment.NewLine, report), new UTF8Encoding(false)); } catch { }
+            }
+        }
+    }
+
+    /// <summary>收集刀轨里所有运动终点的 Z（去重、3 位小数）</summary>
+    private static List<double> CollectPathZ(CamOperation op, Action<string> log)
+    {
+        var zs = new SortedSet<double>();
+        try
+        {
+            NXOpen.CAM.Path? path = op.GetPath();
+            if (path == null) { log("  [警告] 刀轨为空"); return new List<double>(); }
+            NXOpen.CAM.PathEvent? ev = path.GetFirstEvent();
+            int n = 0;
+            while (ev != null && n < 200000)
+            {
+                n++;
+                try
+                {
+                    NXOpen.CAM.PathLinearMotion? lm = path.GetLinearMotion(ev);
+                    if (lm != null) zs.Add(Math.Round(lm.EndPoint.Z, 3));
+                    else
+                    {
+                        NXOpen.CAM.PathCircularMotion? cm = path.GetCircularMotion(ev);
+                        if (cm != null) zs.Add(Math.Round(cm.EndPoint.Z, 3));
+                    }
+                }
+                catch { }
+                try { ev = ev.GetNext(); } catch { ev = null; }
+            }
+            double len = 0;
+            try { len = op.GetToolpathLength(); } catch { }
+            log($"  刀轨长度={F(len)}；不同 Z 数={zs.Count}（{string.Join(", ", zs.Take(14))}）");
+        }
+        catch (Exception ex)
+        {
+            Exception actual = ex.InnerException ?? ex;
+            log("  [警告] 读刀轨事件失败: " + actual.GetType().Name + ": " + actual.Message);
+        }
+        return new List<double>(zs);
+    }
+
+    /// <summary>只读日志文件从 offset 起的新增部分</summary>
+    private static string ReadLogTail(string path, long offset)
+    {
+        try
+        {
+            if (!File.Exists(path)) return "";
+            var fi = new FileInfo(path);
+            using var fs = fi.OpenRead();
+            fs.Seek(Math.Min(offset, fi.Length), SeekOrigin.Begin);
+            using var sr = new StreamReader(fs, Encoding.UTF8, true);
+            return sr.ReadToEnd();
+        }
+        catch { return ""; }
     }
 
     /// <summary>找部件里最高和最低的面（用于顶面/底面）</summary>
